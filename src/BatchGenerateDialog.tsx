@@ -8,7 +8,13 @@ import {
 } from "./batchGeneration";
 import { ui } from "./i18n";
 import type { GenerationSettings, Project, Storyboard } from "./types";
-import { platformForProjectModel } from "./videoWorkflows";
+import {
+  activeRouteIdForModel,
+  isRouteReady,
+  normalizeProjectVideoModel,
+  routeDisplayName,
+  routesForModel,
+} from "./videoWorkflows";
 
 type Candidate = BatchGenerationCandidate;
 
@@ -29,6 +35,16 @@ export default function BatchGenerateDialog({
   onClose: () => void;
   onCreated: (notice: string) => void;
 }) {
+  const projectModel = normalizeProjectVideoModel(project.metadata.videoModel);
+  const compatibleRoutes = useMemo(
+    () => routesForModel(generationSettings, projectModel),
+    [generationSettings, projectModel],
+  );
+  const defaultRouteId = useMemo(
+    () => activeRouteIdForModel(generationSettings, projectModel),
+    [generationSettings, projectModel],
+  );
+  const [selectedRouteId, setSelectedRouteId] = useState(defaultRouteId);
   const [checking, setChecking] = useState(true);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -36,6 +52,14 @@ export default function BatchGenerateDialog({
   const [delayHours, setDelayHours] = useState(0);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setSelectedRouteId((current) =>
+      compatibleRoutes.some((route) => route.id === current)
+        ? current
+        : defaultRouteId,
+    );
+  }, [compatibleRoutes, defaultRouteId]);
 
   useEffect(() => {
     let alive = true;
@@ -50,7 +74,8 @@ export default function BatchGenerateDialog({
           document,
           board,
           generationSettings,
-          platformForProjectModel(project.metadata.videoModel),
+          projectModel,
+          selectedRouteId || undefined,
         );
         if (!alive) return;
         setCandidates(next);
@@ -74,7 +99,8 @@ export default function BatchGenerateDialog({
     board,
     document,
     project.handle,
-    project.metadata.videoModel,
+    projectModel,
+    selectedRouteId,
     generationSettings,
   ]);
 
@@ -139,6 +165,7 @@ export default function BatchGenerateDialog({
         name,
         document,
         delayHours,
+        profileId: selectedRouteId || undefined,
         items: items.map(
           ({
             shotId,
@@ -291,6 +318,34 @@ export default function BatchGenerateDialog({
           <p className="muted">{ui.batch.empty}</p>
         )}
         <div className="generation-batch-options">
+          {compatibleRoutes.length > 0 && (
+            <label>
+              {ui.batch.batchRouteLabel}
+              <select
+                value={selectedRouteId}
+                disabled={checking || busy || submitting}
+                onChange={(event) => {
+                  setSelectedRouteId(event.target.value);
+                  setResolutionOverride("");
+                }}
+              >
+                {compatibleRoutes.map((route) => {
+                  const provider = generationSettings.providers.find(
+                    (p) => p.id === route.providerId,
+                  );
+                  const ready = isRouteReady(route);
+                  const label = routeDisplayName(route, provider);
+                  return (
+                    <option key={route.id} value={route.id} disabled={!ready}>
+                      {ready
+                        ? label
+                        : ui.generation.unavailableReviewApi(label)}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
           <label>
             {ui.batch.resolutionOverride}
             <select

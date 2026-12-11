@@ -2,24 +2,26 @@ import { api } from "./api";
 import {
   generationPromptIssues,
   inferWanTaskMode,
-  isValidDurationForPlatform,
+  isValidDurationForOptions,
   shotAudioInputs,
   shotImageInputs,
 } from "./generationInputs";
 import { ui } from "./i18n";
 import type {
-  ApiPlatformType,
   BatchJobItemInput,
   GenerationSettings,
+  ProjectVideoModel,
   Storyboard,
 } from "./types";
 import {
-  activeProfileIdForPlatform,
+  activeRouteIdForModel,
   alignResolutionOption,
+  inferDefaultFamiliesForProfile,
   optionsFromProfile,
   profileForVideoBinding,
-  profilesForPlatform,
+  providerForRoute,
   resolutionLabelKey,
+  routesForModel,
   videoApiName,
 } from "./videoWorkflows";
 
@@ -59,16 +61,28 @@ export async function batchGenerationCandidates(
   document: string,
   board: Storyboard,
   settings: GenerationSettings,
-  projectPlatform?: ApiPlatformType,
+  projectModel?: ProjectVideoModel,
+  selectedRouteId?: string,
 ): Promise<BatchGenerationCandidate[]> {
-  const platform: ApiPlatformType =
-    projectPlatform ??
-    (settings.profiles.find((p) => p.id === settings.activeProfileId)?.type ||
-      "autodl");
-  const scopedProfiles = profilesForPlatform(settings, platform);
-  const activeId = projectPlatform
-    ? activeProfileIdForPlatform(settings, platform)
-    : settings.activeProfileId;
+  const fallbackActive = settings.profiles.find(
+    (p) => p.id === settings.activeProfileId,
+  );
+  const modelFamily: ProjectVideoModel =
+    projectModel ??
+    fallbackActive?.modelFamilies?.[0] ??
+    (fallbackActive
+      ? inferDefaultFamiliesForProfile(
+          fallbackActive.type || "autodl",
+          fallbackActive.model,
+        )[0]
+      : "h3");
+  const scopedProfiles = routesForModel(settings, modelFamily);
+  const activeId =
+    selectedRouteId && scopedProfiles.some((p) => p.id === selectedRouteId)
+      ? selectedRouteId
+      : projectModel
+        ? activeRouteIdForModel(settings, modelFamily)
+        : settings.activeProfileId;
   const active = scopedProfiles.find((profile) => profile.id === activeId);
   const media = async (reference: string) => {
     if (!reference) return null;
@@ -116,31 +130,37 @@ export async function batchGenerationCandidates(
           missing.push(ui.batch.unknownVideoApi);
         } else if (!profile) missing.push(ui.batch.restoreVideoApi);
       } else if (!submitUrl) missing.push(ui.batch.configureVideoApi);
-      const workflow = optionsFromProfile(profile, platform);
+      const workflow = optionsFromProfile(profile, modelFamily);
       if (profile && !workflow.resolutions.length)
         missing.push(ui.batch.configureVideoResolution);
       const imageRefs = shotImageInputs(
         card,
         board.episode,
         workflow.maxImages,
-        workflow.platformType,
+        modelFamily,
       ).map((item) => item.reference);
       const audioRefs = shotAudioInputs(
         card,
         board.episode,
         workflow.maxAudios,
-        workflow.platformType,
+        modelFamily,
       ).map((item) => item.reference);
       const prompt = card.fields.videoPrompt.value.trim();
       if (!prompt) missing.push(ui.batch.missingPrompt);
-      if (workflow.platformType !== "qianwen" && !imageRefs.length)
+      if (workflow.requiresImage && !imageRefs.length)
         missing.push(ui.batch.missingImages);
       const duration = Number(card.fields.duration.value || "5");
-      if (!isValidDurationForPlatform(duration, workflow.platformType))
+      if (!isValidDurationForOptions(duration, workflow))
         missing.push(
-          workflow.platformType === "qianwen"
-            ? ui.batch.invalidWanDuration
-            : ui.batch.invalidDuration,
+          workflow.minDuration === 1 &&
+            workflow.maxDuration === 15 &&
+            !workflow.supportsAutoDuration
+            ? ui.batch.invalidDuration
+            : ui.generation.invalidRangeDuration(
+                workflow.minDuration,
+                workflow.maxDuration,
+                workflow.supportsAutoDuration,
+              ),
         );
       for (const reference of [...imageRefs, ...audioRefs]) {
         if (!(await media(reference))) missing.push(reference);
@@ -149,10 +169,11 @@ export async function batchGenerationCandidates(
         prompt,
         imageRefs.length,
         audioRefs.length,
-        workflow.platformType,
+        modelFamily,
       )) {
         missing.push(`${ui.batch.missingPromptReference} ${issue.tag}`);
       }
+      const provider = providerForRoute(settings, profile);
       return {
         shotId: card.id,
         shotTitle: card.title,
@@ -164,14 +185,13 @@ export async function batchGenerationCandidates(
             : null,
         imageRefs,
         audioRefs,
-        taskMode:
-          workflow.platformType === "qianwen"
-            ? inferWanTaskMode(card, imageRefs.length, audioRefs.length)
-            : undefined,
+        taskMode: workflow.supportsFirstFrameMode
+          ? inferWanTaskMode(card, imageRefs.length, audioRefs.length)
+          : undefined,
         missing: [...new Set(missing)],
         hasVideo,
         sourceTaskId: source?.taskId,
-        apiName: videoApiName(submitUrl, profile),
+        apiName: videoApiName(submitUrl, profile, provider),
         previousResolution: source?.resolution ?? "",
         resolutions: workflow.resolutions,
       };

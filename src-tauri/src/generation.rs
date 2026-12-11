@@ -21,14 +21,18 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerationSettings {
     pub profile_id: String,
+    #[serde(default)]
+    pub provider_id: String,
     #[serde(default = "default_platform_type")]
     pub platform_type: String,
     pub submit_url: String,
     pub query_url: String,
+    #[serde(default)]
+    pub upload_url: String,
     pub resolutions: Vec<String>,
     #[serde(default)]
     pub model: String,
@@ -36,6 +40,8 @@ pub struct GenerationSettings {
     pub audio: bool,
     #[serde(default)]
     pub watermark: bool,
+    #[serde(default)]
+    pub prompt_extend: bool,
     pub authorization: String,
 }
 
@@ -56,6 +62,10 @@ impl GenerationSettings {
 
     pub fn is_qianwen(&self) -> bool {
         self.platform_type.eq_ignore_ascii_case("qianwen")
+    }
+
+    pub fn is_xiaoyunque(&self) -> bool {
+        self.platform_type.eq_ignore_ascii_case("xiaoyunque")
     }
 }
 
@@ -216,6 +226,19 @@ pub(crate) fn open_database(root: &Path) -> Result<Connection> {
         "ALTER TABLE generations ADD COLUMN audio_refs TEXT NOT NULL DEFAULT '[]'",
         [],
     );
+    let _ = connection.execute(
+        "ALTER TABLE generation_providers ADD COLUMN provider_id TEXT",
+        [],
+    );
+    let _ = connection.execute(
+        "ALTER TABLE generation_providers ADD COLUMN platform TEXT",
+        [],
+    );
+    let _ = connection.execute("ALTER TABLE generation_providers ADD COLUMN model TEXT", []);
+    let _ = connection.execute(
+        "ALTER TABLE generation_providers ADD COLUMN remote_context TEXT",
+        [],
+    );
     Ok(connection)
 }
 
@@ -260,6 +283,21 @@ pub fn task_provider(root: &Path, task_id: &str) -> Result<Option<(String, Strin
         )
         .optional()
         .map_err(|e| AppError::new("database", e.to_string()))
+}
+
+fn task_remote_context(root: &Path, task_id: &str) -> Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<Option<String>> = database(root)?
+        .query_row(
+            "SELECT remote_context FROM generation_providers WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    Ok(raw
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok()))
 }
 
 pub fn history(root: &Path, document: &str, shot_id: &str) -> Result<Vec<GenerationRecord>> {
@@ -521,15 +559,8 @@ fn formatted_authorization(settings: &GenerationSettings) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if settings.is_qianwen() {
-        let has_bearer = trimmed
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "));
-        if has_bearer {
-            trimmed.to_owned()
-        } else {
-            format!("Bearer {trimmed}")
-        }
+    if settings.is_qianwen() || settings.is_xiaoyunque() {
+        crate::xiaoyunque::format_bearer(trimmed)
     } else {
         trimmed.to_owned()
     }
@@ -553,8 +584,8 @@ fn client(settings: &GenerationSettings) -> Result<Client> {
 }
 
 fn download_client(settings: &GenerationSettings) -> Result<Client> {
-    if settings.is_qianwen() {
-        // Qianwen returns Aliyun OSS signed URLs; forwarding Authorization causes OSS 400/403.
+    if settings.is_qianwen() || settings.is_xiaoyunque() {
+        // Pre-signed OSS / CDN download URLs reject forwarded Bearer Authorization headers.
         Client::builder()
             .no_proxy()
             .build()
@@ -564,7 +595,12 @@ fn download_client(settings: &GenerationSettings) -> Result<Client> {
     }
 }
 
+pub fn is_qianwen_wan30(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().starts_with("wan3.0")
+}
+
 const QIANWEN_MAX_IMAGE_BYTES: usize = 30 * 1024 * 1024;
+const QIANWEN_WAN30_MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const QIANWEN_MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
 
 fn qianwen_media_mime(path: &Path, is_audio: bool, reference: &str) -> Result<&'static str> {
@@ -579,7 +615,7 @@ fn qianwen_media_mime(path: &Path, is_audio: bool, reference: &str) -> Result<&'
             "mp3" => Ok("audio/mpeg"),
             _ => Err(AppError::new(
                 "media",
-                format!("千问 HappyWan 参考音频仅支持 WAV 或 MP3 格式：{reference}"),
+                format!("千问参考音频仅支持 WAV 或 MP3 格式：{reference}"),
             )),
         }
     } else {
@@ -591,13 +627,19 @@ fn qianwen_media_mime(path: &Path, is_audio: bool, reference: &str) -> Result<&'
             "gif" => Ok("image/gif"),
             _ => Err(AppError::new(
                 "media",
-                format!("千问 HappyWan 参考图片不支持该格式：{reference}"),
+                format!("千问参考图片不支持该格式：{reference}"),
             )),
         }
     }
 }
 
-fn qianwen_media(root: &Path, document: &str, reference: &str, is_audio: bool) -> Result<String> {
+fn qianwen_media(
+    root: &Path,
+    document: &str,
+    reference: &str,
+    is_audio: bool,
+    max_image_bytes: usize,
+) -> Result<String> {
     if reference.starts_with("https://")
         || reference.starts_with("http://")
         || reference.starts_with("oss://")
@@ -614,13 +656,13 @@ fn qianwen_media(root: &Path, document: &str, reference: &str, is_audio: bool) -
     let limit = if is_audio {
         QIANWEN_MAX_AUDIO_BYTES
     } else {
-        QIANWEN_MAX_IMAGE_BYTES
+        max_image_bytes
     };
     if bytes.len() > limit {
         let limit_mb = limit / (1024 * 1024);
         return Err(AppError::new(
             "media",
-            format!("参考素材超过千问 HappyWan {limit_mb} MB 大小限制：{reference}"),
+            format!("参考素材超过千问 {limit_mb} MB 大小限制：{reference}"),
         ));
     }
     Ok(format!(
@@ -832,6 +874,9 @@ pub async fn submit(
     settings: &GenerationSettings,
     input: GenerationInput,
 ) -> Result<GenerationRecord> {
+    if settings.is_xiaoyunque() {
+        return submit_xiaoyunque(root, settings, input).await;
+    }
     if settings.is_qianwen() {
         return submit_qianwen(root, settings, input).await;
     }
@@ -895,6 +940,7 @@ pub async fn submit(
         input.seed,
         remote_url,
         None,
+        None,
     )
     .await
 }
@@ -908,74 +954,101 @@ async fn submit_qianwen(
     if model.is_empty() {
         return Err(AppError::new(
             "config",
-            "请先在视频 API 设置中填写千问模型名称（如 happywan 或 happywan-prime）",
+            "请先在视频 API 设置中填写千问模型名称（如 happywan 或 wan3.0-video）",
         ));
     }
     if input.prompt.trim().is_empty() || input.prompt.chars().count() > 25_000 {
         return Err(AppError::new("input", "视频提示词须为 1—25000 个字符"));
     }
-    if input.duration != -1 && !(2..=45).contains(&input.duration) {
+    let wan30 = is_qianwen_wan30(model);
+    let max_duration = if wan30 { 30 } else { 45 };
+    let max_images = if wan30 { 10 } else { 50 };
+    let max_audios = if wan30 { 5 } else { 10 };
+    let max_image_bytes = if wan30 {
+        QIANWEN_WAN30_MAX_IMAGE_BYTES
+    } else {
+        QIANWEN_MAX_IMAGE_BYTES
+    };
+    if input.duration != -1 && !(2..=max_duration).contains(&input.duration) {
         return Err(AppError::new(
             "input",
-            "千问 HappyWan 视频时长须为 -1（智能时长）或 2—45 秒",
+            format!("千问 {model} 视频时长须为 -1（智能时长）或 2—{max_duration} 秒"),
         ));
     }
     let resolution = resolve_resolution(&input.resolution, &settings.resolutions)?;
     let (hw_resolution, hw_ratio) = crate::settings::parse_happywan_resolution(&resolution)?;
-    if input.image_refs.len() > 50 || input.audio_refs.len() > 10 {
+    if input.image_refs.len() > max_images || input.audio_refs.len() > max_audios {
         return Err(AppError::new(
             "input",
-            "千问 HappyWan 最多支持 50 张参考图、10 段参考音频",
+            format!("千问 {model} 最多支持 {max_images} 张参考图、{max_audios} 段参考音频"),
         ));
     }
     let use_first_frame = input
         .task_mode
         .as_deref()
         .is_some_and(|mode| mode.eq_ignore_ascii_case("first_frame"));
-    if use_first_frame && (input.image_refs.len() != 1 || !input.audio_refs.is_empty()) {
+    if use_first_frame
+        && (!(1..=2).contains(&input.image_refs.len()) || !input.audio_refs.is_empty())
+    {
         return Err(AppError::new(
             "input",
-            "首帧模式（first_frame）仅支持 1 张首帧图，且不能与多图或音频参考混用",
+            "首帧/首尾帧模式（first_frame）支持 1—2 张图像，且不能与多图或音频参考混用",
         ));
     }
     let mut media = Vec::new();
     let mut has_oss_url = false;
     if use_first_frame {
-        let url = qianwen_media(root, &input.document, &input.image_refs[0], false)?;
-        has_oss_url |= url.starts_with("oss://");
-        media.push(json!({ "type": "first_frame", "url": url }));
+        let first_url = qianwen_media(
+            root,
+            &input.document,
+            &input.image_refs[0],
+            false,
+            max_image_bytes,
+        )?;
+        has_oss_url |= first_url.starts_with("oss://");
+        media.push(json!({ "type": "first_frame", "url": first_url }));
+        if let Some(last_ref) = input.image_refs.get(1) {
+            let last_url = qianwen_media(root, &input.document, last_ref, false, max_image_bytes)?;
+            has_oss_url |= last_url.starts_with("oss://");
+            media.push(json!({ "type": "last_frame", "url": last_url }));
+        }
     } else {
         for reference in &input.image_refs {
-            let url = qianwen_media(root, &input.document, reference, false)?;
+            let url = qianwen_media(root, &input.document, reference, false, max_image_bytes)?;
             has_oss_url |= url.starts_with("oss://");
             media.push(json!({ "type": "reference_image", "url": url }));
         }
         for reference in &input.audio_refs {
-            let url = qianwen_media(root, &input.document, reference, true)?;
+            let url = qianwen_media(root, &input.document, reference, true, max_image_bytes)?;
             has_oss_url |= url.starts_with("oss://");
             media.push(json!({ "type": "reference_audio", "url": url }));
         }
     }
-    let reference_task_type = if use_first_frame || media.is_empty() {
-        "auto"
-    } else {
-        "reference"
-    };
     let mut input_obj = json!({ "prompt": input.prompt });
     if !media.is_empty() {
-        input_obj["media"] = Value::Array(media);
+        input_obj["media"] = Value::Array(media.clone());
+    }
+    let mut parameters = json!({
+        "resolution": hw_resolution,
+        "ratio": hw_ratio,
+        "duration": input.duration,
+        "audio": settings.audio,
+        "watermark": settings.watermark,
+    });
+    if wan30 {
+        parameters["prompt_extend"] = json!(settings.prompt_extend);
+    } else {
+        let reference_task_type = if use_first_frame || media.is_empty() {
+            "auto"
+        } else {
+            "reference"
+        };
+        parameters["reference_task_type"] = json!(reference_task_type);
     }
     let body = json!({
         "model": model,
         "input": input_obj,
-        "parameters": {
-            "reference_task_type": reference_task_type,
-            "resolution": hw_resolution,
-            "ratio": hw_ratio,
-            "duration": input.duration,
-            "audio": settings.audio,
-            "watermark": settings.watermark,
-        }
+        "parameters": parameters,
     });
     let mut request = client(settings)?
         .post(submit_endpoint(settings)?)
@@ -1029,6 +1102,110 @@ async fn submit_qianwen(
         None,
         remote_url,
         error,
+        None,
+    )
+    .await
+}
+
+async fn submit_xiaoyunque(
+    root: &Path,
+    settings: &GenerationSettings,
+    input: GenerationInput,
+) -> Result<GenerationRecord> {
+    let resolution = resolve_resolution(&input.resolution, &settings.resolutions)?;
+    let (xyq_resolution, xyq_ratio, use_first_frame) = crate::xiaoyunque::validate_input(
+        &settings.model,
+        &input.prompt,
+        input.duration,
+        &resolution,
+        &input.image_refs,
+        &input.audio_refs,
+        input.task_mode.as_deref(),
+    )?;
+    if settings.authorization.trim().is_empty() {
+        return Err(AppError::new(
+            "config",
+            "请先在平台账号中填写小云雀 Access Key",
+        ));
+    }
+    let submit_url = submit_endpoint(settings)?;
+    let upload_url = parse_http_url(&settings.upload_url)?
+        .as_str()
+        .trim_end_matches('/')
+        .to_owned();
+    let http = client(settings)?;
+
+    let mut image_ids = Vec::with_capacity(input.image_refs.len());
+    let mut audio_ids = Vec::with_capacity(input.audio_refs.len());
+    let mut cache_keys = Vec::with_capacity(input.image_refs.len() + input.audio_refs.len());
+    for reference in &input.image_refs {
+        let (asset_id, cache_key) = crate::xiaoyunque::upload_media(
+            &http,
+            &upload_url,
+            &settings.provider_id,
+            root,
+            &input.document,
+            reference,
+            false,
+        )
+        .await?;
+        image_ids.push(asset_id);
+        cache_keys.push(cache_key);
+    }
+    for reference in &input.audio_refs {
+        let (asset_id, cache_key) = crate::xiaoyunque::upload_media(
+            &http,
+            &upload_url,
+            &settings.provider_id,
+            root,
+            &input.document,
+            reference,
+            true,
+        )
+        .await?;
+        audio_ids.push(asset_id);
+        cache_keys.push(cache_key);
+    }
+
+    let submitted = match crate::xiaoyunque::submit_run(
+        &http,
+        &submit_url,
+        &settings.model,
+        &input.prompt,
+        input.duration,
+        xyq_resolution,
+        xyq_ratio,
+        use_first_frame,
+        &image_ids,
+        &audio_ids,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            if err.message.contains("资产") {
+                crate::xiaoyunque::evict_cached_assets(&cache_keys);
+            }
+            return Err(err);
+        }
+    };
+
+    let context = json!({
+        "threadId": submitted.thread_id,
+        "runId": submitted.run_id,
+        "webThreadLink": submitted.web_thread_link,
+    });
+    persist_submitted_record(
+        root,
+        settings,
+        &input,
+        &submitted.run_id,
+        submitted.status,
+        &resolution,
+        None,
+        None,
+        None,
+        Some(&context),
     )
     .await
 }
@@ -1044,8 +1221,10 @@ async fn persist_submitted_record(
     seed: Option<i64>,
     remote_url: Option<String>,
     error: Option<String>,
+    remote_context: Option<&Value>,
 ) -> Result<GenerationRecord> {
     let now = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
+    let context_json = remote_context.map(|v| serde_json::to_string(v).unwrap_or_default());
     {
         let mut connection = database(root)?;
         let transaction = connection
@@ -1076,8 +1255,18 @@ async fn persist_submitted_record(
             .map_err(|e| AppError::new("database", e.to_string()))?;
         transaction
             .execute(
-                "INSERT OR REPLACE INTO generation_providers (task_id, profile_id, base_url) VALUES (?1, ?2, ?3)",
-                params![task_id, settings.profile_id, settings.submit_url],
+                "INSERT OR REPLACE INTO generation_providers
+                 (task_id, profile_id, base_url, provider_id, platform, model, remote_context)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    task_id,
+                    settings.profile_id,
+                    settings.submit_url,
+                    settings.provider_id,
+                    settings.platform_type,
+                    settings.model,
+                    context_json,
+                ],
             )
             .map_err(|e| AppError::new("database", e.to_string()))?;
         transaction
@@ -1226,6 +1415,9 @@ pub async fn poll(
     if existing.status == "completed" && existing.local_file.is_some() {
         return Ok(existing);
     }
+    if settings.is_xiaoyunque() {
+        return poll_xiaoyunque(root, settings, task_id, &existing).await;
+    }
     if settings.is_qianwen() {
         return poll_qianwen(root, settings, task_id, &existing).await;
     }
@@ -1285,6 +1477,67 @@ pub async fn poll(
                 task_id,
                 stored_status,
                 remote_url,
+                local_file,
+                error,
+                Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
+            ],
+        )
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    get(root, task_id)
+}
+
+async fn poll_xiaoyunque(
+    root: &Path,
+    settings: &GenerationSettings,
+    task_id: &str,
+    existing: &GenerationRecord,
+) -> Result<GenerationRecord> {
+    let context = task_remote_context(root, task_id)?.ok_or_else(|| {
+        AppError::new("api", "缺少小云雀任务会话上下文（thread_id），无法查询结果")
+    })?;
+    let thread_id = context
+        .get("threadId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::new("api", "缺少小云雀 thread_id，无法查询结果"))?;
+    let run_id = context
+        .get("runId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task_id);
+    let query_url = parse_http_url(&settings.query_url)?
+        .as_str()
+        .trim_end_matches('/')
+        .to_owned();
+    let polled =
+        crate::xiaoyunque::query_result(&client(settings)?, &query_url, thread_id, run_id).await?;
+
+    let mut local_file = existing.local_file.clone();
+    let mut error = polled.error;
+    if polled.status == "completed" && local_file.is_none() {
+        match polled.remote_url.as_deref() {
+            Some(url) => match download(root, settings, existing, url).await {
+                Ok(file) => local_file = Some(file),
+                Err(e) => error = Some(e.message),
+            },
+            None => error = Some("任务已完成，但小云雀返回中没有 video_urls".into()),
+        }
+    }
+    let stored_status = if polled.status == "completed" && local_file.is_none() {
+        "download_failed"
+    } else {
+        polled.status
+    };
+    database(root)?
+        .execute(
+            "UPDATE generations SET status = ?2, remote_url = ?3, local_file = ?4,
+                    error = ?5, updated_at = ?6 WHERE task_id = ?1",
+            params![
+                task_id,
+                stored_status,
+                polled.remote_url,
                 local_file,
                 error,
                 Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
@@ -1419,7 +1672,7 @@ mod tests {
             params![status, file],
         ).unwrap();
         database(root).unwrap().execute(
-            "INSERT INTO generation_providers VALUES ('delete-task', 'profile', 'https://example.test')", [],
+            "INSERT INTO generation_providers (task_id, profile_id, base_url) VALUES ('delete-task', 'profile', 'https://example.test')", [],
         ).unwrap();
     }
 
@@ -1671,6 +1924,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: String::new(),
+            ..Default::default()
         }
     }
 
@@ -1835,6 +2089,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: "Token fixture".into(),
+            ..Default::default()
         };
         let record = tauri::async_runtime::block_on(submit(
             &root,
@@ -1906,6 +2161,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: String::new(),
+            ..Default::default()
         };
         tauri::async_runtime::block_on(submit(
             &root,
@@ -2116,6 +2372,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: "sk-ws-synthetic".into(),
+            ..Default::default()
         };
         let record = tauri::async_runtime::block_on(submit(
             &root,
@@ -2229,6 +2486,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: "Bearer sk-sp-synthetic".into(),
+            ..Default::default()
         };
 
         // Reject flac audio and mixing first_frame with audio
@@ -2314,6 +2572,265 @@ mod tests {
         assert_eq!(unknown.status, "failed");
         assert!(unknown.error.as_deref().unwrap().contains("UNKNOWN"));
 
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn qianwen_wan30_video_uses_prompt_extend_and_first_last_frame() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut s1, _) = listener.accept().unwrap();
+            let req1 = request(&mut s1);
+            let body1: Value =
+                serde_json::from_str(req1.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body1["model"], "wan3.0-video");
+            assert_eq!(body1["parameters"]["prompt_extend"], true);
+            assert!(body1["parameters"].get("reference_task_type").is_none());
+            assert_eq!(body1["input"]["media"][0]["type"], "first_frame");
+            assert_eq!(body1["input"]["media"][1]["type"], "last_frame");
+            respond(
+                &mut s1,
+                "application/json",
+                br#"{"request_id":"r-wan3","output":{"task_id":"wan3-task","task_status":"PENDING"}}"#,
+            );
+        });
+
+        let project = tempfile::tempdir().unwrap();
+        let root = storage::canonical_directory(project.path()).unwrap();
+        storage::create_document(&root, "0001 示例.md", "# S0001\n").unwrap();
+        fs::write(root.join("first.png"), b"first").unwrap();
+        fs::write(root.join("last.png"), b"last").unwrap();
+        let settings = GenerationSettings {
+            profile_id: "wan3".into(),
+            platform_type: "qianwen".into(),
+            submit_url: format!("http://{address}/video-synthesis"),
+            query_url: format!("http://{address}/tasks/{{task_id}}"),
+            resolutions: vec!["720P横(16:9)".into()],
+            model: "wan3.0-video".into(),
+            audio: true,
+            watermark: false,
+            prompt_extend: true,
+            authorization: "sk-ws-wan3".into(),
+            ..Default::default()
+        };
+
+        // Duration >30s is rejected for wan3.0-video
+        assert!(tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "过长测试".into(),
+                duration: 35,
+                resolution: "720P横(16:9)".into(),
+                seed: None,
+                image_refs: vec!["first.png".into()],
+                audio_refs: vec![],
+                task_mode: None,
+            },
+        ))
+        .is_err());
+
+        // 2-image first_frame + last_frame succeeds and sends prompt_extend=true
+        let record = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "首尾帧过渡".into(),
+                duration: 15,
+                resolution: "720P横(16:9)".into(),
+                seed: None,
+                image_refs: vec!["first.png".into(), "last.png".into()],
+                audio_refs: vec![],
+                task_mode: Some("first_frame".into()),
+            },
+        ))
+        .unwrap();
+        assert_eq!(record.task_id, "wan3-task");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn submits_uploads_polls_and_downloads_xiaoyunque_full_cycle() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // 1-3: upload 2 images and 1 audio via multipart/form-data
+            for (expected_idx, expected_file) in [
+                ("img_1", "shot_frame.png"),
+                ("img_2", "char_role.jpg"),
+                ("aud_1", "voice_ref.wav"),
+            ] {
+                let (mut conn, _) = listener.accept().unwrap();
+                let req = request(&mut conn);
+                assert!(req.starts_with("POST /api/biz/v1/skill/upload_file "));
+                assert!(req
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer xyq-test-ak"));
+                assert!(req
+                    .to_ascii_lowercase()
+                    .contains("multipart/form-data; boundary="));
+                assert!(req.contains(&format!("name=\"file\"; filename=\"{expected_file}\"")));
+                let body = format!(
+                    r#"{{"ret":"0","errmsg":"","log_id":"u-{expected_idx}","data":{{"pippit_asset_id":"asset_{expected_idx}"}}}}"#
+                );
+                respond(&mut conn, "application/json", body.as_bytes());
+            }
+
+            // 4: submit_run
+            let (mut submit_conn, _) = listener.accept().unwrap();
+            let submit_req = request(&mut submit_conn);
+            assert!(submit_req.starts_with("POST /api/biz/v1/skill/submit_run "));
+            let submit_body: Value =
+                serde_json::from_str(submit_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(submit_body["agent_name"], "pippit_video_part_agent");
+            assert_eq!(
+                submit_body["message"],
+                submit_body["video_part_tool_param"]["prompt"]
+            );
+            assert_eq!(
+                submit_body["asset_ids"],
+                json!(["asset_img_1", "asset_img_2", "asset_aud_1"])
+            );
+            assert_eq!(submit_body["video_part_tool_param"]["model"], "MiniMax-H3");
+            assert_eq!(submit_body["video_part_tool_param"]["duration_sec"], 10);
+            assert_eq!(submit_body["video_part_tool_param"]["ratio"], "16:9");
+            assert_eq!(submit_body["video_part_tool_param"]["resolution"], "720p");
+            assert!(submit_body["video_part_tool_param"]
+                .get("generate_type")
+                .is_none());
+            respond(
+                &mut submit_conn,
+                "application/json",
+                br#"{"ret":"0","errmsg":"","log_id":"s-1","data":{"run":{"run_id":"run_001","thread_id":"thread_001","state":1},"web_thread_link":"https://www.pippit.com/agent/thread/thread_001"}}"#,
+            );
+
+            // 5: first poll -> run_state: 2 (running)
+            let (mut p1, _) = listener.accept().unwrap();
+            let p1_req = request(&mut p1);
+            assert!(p1_req.starts_with("POST /api/biz/v1/agent/query_generate_video_result "));
+            let p1_body: Value =
+                serde_json::from_str(p1_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(p1_body["thread_id"], "thread_001");
+            assert_eq!(p1_body["run_id"], "run_001");
+            respond(
+                &mut p1,
+                "application/json",
+                br#"{"ret":"0","errmsg":"","log_id":"q-1","data":{"thread_id":"thread_001","run_id":"run_001","run_state":2}}"#,
+            );
+
+            // 6: second poll -> run_state: "3" (completed) + video_urls
+            let (mut p2, _) = listener.accept().unwrap();
+            let _ = request(&mut p2);
+            let done_body = format!(
+                r#"{{"ret":"0","errmsg":"","log_id":"q-2","data":{{"thread_id":"thread_001","run_id":"run_001","run_state":"3","video_urls":["http://{address}/cdn/xyq.mp4"]}}}}"#
+            );
+            respond(&mut p2, "application/json", done_body.as_bytes());
+
+            // 7: download video MUST NOT include Authorization header
+            let (mut dl, _) = listener.accept().unwrap();
+            let dl_req = request(&mut dl);
+            assert!(dl_req.starts_with("GET /cdn/xyq.mp4 "));
+            assert!(!dl_req.to_ascii_lowercase().contains("authorization:"));
+            respond(&mut dl, "video/mp4", b"xyq-video-bytes");
+
+            // 8: first_frame submit -> generate_type: 1 (cached upload reused!)
+            let (mut ff_conn, _) = listener.accept().unwrap();
+            let ff_req = request(&mut ff_conn);
+            let ff_body: Value =
+                serde_json::from_str(ff_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(ff_body["video_part_tool_param"]["generate_type"], 1);
+            respond(
+                &mut ff_conn,
+                "application/json",
+                br#"{"ret":"0","errmsg":"","log_id":"s-2","data":{"run":{"run_id":"run_002","thread_id":"thread_002","state":1}}}"#,
+            );
+
+            // 9: poll failed with fail_reason 11001
+            let (mut p3, _) = listener.accept().unwrap();
+            let _ = request(&mut p3);
+            respond(
+                &mut p3,
+                "application/json",
+                r#"{"ret":"0","errmsg":"","log_id":"q-3","data":{"thread_id":"thread_002","run_id":"run_002","run_state":4,"fail_reason":{"code":"11001","message":"积分不足"}}}"#.as_bytes(),
+            );
+        });
+
+        let project = tempfile::tempdir().unwrap();
+        let root = storage::canonical_directory(project.path()).unwrap();
+        storage::create_document(&root, "0001 示例.md", "# S0001\n").unwrap();
+        fs::write(root.join("shot_frame.png"), b"unique-xyq-png-1").unwrap();
+        fs::write(root.join("char_role.jpg"), b"unique-xyq-jpg-2").unwrap();
+        fs::write(root.join("voice_ref.wav"), b"unique-xyq-wav-3").unwrap();
+
+        let settings = GenerationSettings {
+            profile_id: "xyq-h3".into(),
+            provider_id: "p-xyq".into(),
+            platform_type: "xiaoyunque".into(),
+            submit_url: format!("http://{address}/api/biz/v1/skill/submit_run"),
+            query_url: format!("http://{address}/api/biz/v1/agent/query_generate_video_result"),
+            upload_url: format!("http://{address}/api/biz/v1/skill/upload_file"),
+            resolutions: vec!["720p横(16:9)".into()],
+            model: "MiniMax-H3".into(),
+            authorization: "xyq-test-ak".into(),
+            ..Default::default()
+        };
+
+        let submitted = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "大殿对峙。".into(),
+                duration: 10,
+                resolution: "720p横".into(),
+                seed: None,
+                image_refs: vec!["shot_frame.png".into(), "char_role.jpg".into()],
+                audio_refs: vec!["voice_ref.wav".into()],
+                task_mode: Some("reference".into()),
+            },
+        ))
+        .unwrap();
+        assert_eq!(submitted.task_id, "run_001");
+        assert_eq!(submitted.status, "queued");
+        let saved_ctx = task_remote_context(&root, "run_001").unwrap().unwrap();
+        assert_eq!(saved_ctx["threadId"], "thread_001");
+
+        let running = tauri::async_runtime::block_on(poll(&root, &settings, "run_001")).unwrap();
+        assert_eq!(running.status, "running");
+
+        let completed = tauri::async_runtime::block_on(poll(&root, &settings, "run_001")).unwrap();
+        assert_eq!(completed.status, "completed");
+        let file = completed.local_file.unwrap();
+        assert_eq!(fs::read(root.join(&file)).unwrap(), b"xyq-video-bytes");
+
+        // Second submit reuses cached asset_img_1 + uses generate_type=1
+        let ff_submitted = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "首帧模式。".into(),
+                duration: 5,
+                resolution: "720p横(16:9)".into(),
+                seed: None,
+                image_refs: vec!["shot_frame.png".into()],
+                audio_refs: vec![],
+                task_mode: Some("first_frame".into()),
+            },
+        ))
+        .unwrap();
+        let failed =
+            tauri::async_runtime::block_on(poll(&root, &settings, &ff_submitted.task_id)).unwrap();
+        assert_eq!(failed.status, "failed");
+        assert!(failed.error.as_deref().unwrap().contains("11001"));
+        assert!(failed.error.as_deref().unwrap().contains("积分不足"));
         server.join().unwrap();
     }
 }

@@ -125,8 +125,12 @@ export const api = {
     invoke<void>("set_preview_visible", { visible }),
   generationSettings: () =>
     invoke<GenerationSettings>("get_generation_settings"),
-  generationAuthorization: (profileId: string) =>
-    invoke<string>("get_generation_authorization", { profileId }),
+  generationAuthorization: (providerId: string) =>
+    invoke<string>("get_generation_authorization", { providerId }),
+  checkProviderBalance: (providerId: string) =>
+    invoke<{ balance: string; platform: string }>("check_provider_balance", {
+      providerId,
+    }),
   setGenerationSettings: (
     configuration: GenerationSettings,
     authorizations: Record<string, string>,

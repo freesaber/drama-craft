@@ -15,6 +15,7 @@ import type {
   ApiProfile,
   BoardField,
   DocumentEntry,
+  PlatformAccount,
   Project,
   FrameVersion,
   ShotCard,
@@ -68,6 +69,7 @@ export default function BoardView({
   active,
   select,
   defaultVideoApiProfileId,
+  videoProviders = [],
   videoApiProfiles,
   videoWorkflow,
   configureGeneration,
@@ -91,6 +93,7 @@ export default function BoardView({
   active: number;
   select: (index: number) => void;
   defaultVideoApiProfileId: string;
+  videoProviders?: readonly PlatformAccount[];
   videoApiProfiles: readonly ApiProfile[];
   videoWorkflow: VideoApiOptions;
   configureGeneration: () => void;
@@ -297,6 +300,7 @@ export default function BoardView({
               refreshKey={refreshKey}
               busy={busy}
               defaultVideoApiProfileId={defaultVideoApiProfileId}
+              videoProviders={videoProviders}
               videoApiProfiles={videoApiProfiles}
               videoWorkflow={videoWorkflow}
               configure={configureGeneration}

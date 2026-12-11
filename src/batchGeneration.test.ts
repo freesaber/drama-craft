@@ -10,8 +10,10 @@ import { parseStoryboard } from "./storyboard";
 import {
   AUTODL_RESOLUTION_PRESETS,
   QIANWEN_PRESETS,
+  XIAOYUNQUE_PRESETS,
   autodlApiProfile,
   qianwenApiProfile,
+  xiaoyunqueApiProfile,
 } from "./videoWorkflows";
 import { ui } from "./i18n";
 
@@ -24,6 +26,8 @@ const historical = {
   name: "旧版生成配置",
 };
 const settings = {
+  schemaVersion: 2,
+  providers: [],
   profiles: [active, historical],
   activeProfileId: active.id,
   defaultResolution: "480p横",
@@ -299,15 +303,17 @@ describe("batch generation candidates", () => {
     expect(rows[0]).toMatchObject({ missing: [], hasVideo: false });
   });
 
-  it("scopes batch candidates to Qianwen HappyWan platform with 2..45s/-1 duration and @图/@音频 checks", async () => {
+  it("scopes batch candidates to Wan model family with 2..45s/-1 duration and @图/@音频 checks", async () => {
     const wanProfile = {
       ...qianwenApiProfile("wan-active", QIANWEN_PRESETS[0]),
       hasAuthorization: true,
     };
     const mixedSettings = {
+      schemaVersion: 2,
+      providers: [],
       profiles: [active, wanProfile],
       activeProfileId: active.id,
-      activeProfileIds: { autodl: active.id, qianwen: wanProfile.id },
+      activeProfileIds: { h3: active.id, wan: wanProfile.id },
       defaultResolution: "720P横(16:9)",
     };
     const board = fixture();
@@ -351,7 +357,7 @@ describe("batch generation candidates", () => {
       "0001 测试.md",
       board,
       mixedSettings,
-      "qianwen",
+      "wan",
     );
     expect(rows[0]).toMatchObject({
       missing: [],
@@ -361,7 +367,51 @@ describe("batch generation candidates", () => {
       taskMode: "reference",
     });
     expect(batchItemResolution(rows[0], "720P横")).toBe("720P横(16:9)");
-    expect(rows[1].missing).toContain(ui.batch.invalidWanDuration);
+    expect(rows[1].missing).toContain(
+      ui.generation.invalidRangeDuration(2, 45, true),
+    );
     expect(rows[1].missing).toContain(`${ui.batch.missingPromptReference} @图2`);
+  });
+
+  it("supports overriding the batch route across platforms within the same model family", async () => {
+    const xyqH3 = {
+      ...xiaoyunqueApiProfile("xyq-h3", XIAOYUNQUE_PRESETS[0], "p-xyq"),
+      hasAuthorization: true,
+    };
+    const crossSettings = {
+      schemaVersion: 2,
+      providers: [
+        {
+          id: "p-xyq",
+          name: "小云雀主账号",
+          platform: "xiaoyunque" as const,
+          baseUrl: "https://xyq.jianying.com",
+          hasAuthorization: true,
+        },
+      ],
+      profiles: [active, xyqH3],
+      activeProfileId: active.id,
+      activeProfileIds: { h3: active.id },
+      defaultResolution: "480p横",
+    };
+    const board = fixture();
+    board.cards[0].fields.resolution.value = "720p横";
+    vi.spyOn(api, "generationVideoSources").mockResolvedValue([]);
+    vi.spyOn(api, "media").mockImplementation(
+      async (_handle, _document, ref) =>
+        ({ exists: ref.endsWith(".png") }) as Awaited<
+          ReturnType<typeof api.media>
+        >,
+    );
+    const rows = await batchGenerationCandidates(
+      "fixture",
+      "01 测试.md",
+      board,
+      crossSettings,
+      "h3",
+      xyqH3.id,
+    );
+    expect(rows[0].apiName).toBe("[小云雀主账号] MiniMax-H3（VIP）");
+    expect(rows[0].resolutions).toContain("720p横(16:9)");
   });
 });

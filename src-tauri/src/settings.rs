@@ -1,6 +1,10 @@
 use crate::storage::{AppError, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+
+pub const VALID_MODEL_FAMILIES: [&str; 3] = ["h3", "wan", "seedance"];
+pub const VALID_PLATFORMS: [&str; 3] = ["autodl", "qianwen", "xiaoyunque"];
 
 fn default_platform_type() -> String {
     "autodl".into()
@@ -10,12 +14,31 @@ fn default_true() -> bool {
     true
 }
 
-pub fn platform_for_project_model(video_model: &str) -> Result<&'static str> {
-    match video_model.trim().to_ascii_lowercase().as_str() {
-        "" | "h3" => Ok("autodl"),
-        "wan" => Ok("qianwen"),
-        "seedance" => Err(AppError::new("config", "暂不支持 Seedance 模型类型")),
-        _ => Err(AppError::new("config", "不支持的项目模型类型")),
+pub fn normalize_model_family(raw: &str) -> Result<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "h3" => Ok("h3".into()),
+        "wan" => Ok("wan".into()),
+        "seedance" => Ok("seedance".into()),
+        _ => Err(AppError::new(
+            "config",
+            "不支持的项目模型类型，请选择 H3、Wan 或 Seedance",
+        )),
+    }
+}
+
+pub fn model_family_label(family: &str) -> &'static str {
+    match family.trim().to_ascii_lowercase().as_str() {
+        "wan" => "Wan（HappyWan / Wan 3.0）",
+        "seedance" => "Seedance（Seedance 2.0 / 2.5）",
+        _ => "H3（MiniMax H3）",
+    }
+}
+
+pub fn platform_label(platform: &str) -> &'static str {
+    match platform.trim().to_ascii_lowercase().as_str() {
+        "qianwen" => "千问 AI 平台",
+        "xiaoyunque" => "小云雀",
+        _ => "AutoDL",
     }
 }
 
@@ -34,7 +57,7 @@ pub fn parse_happywan_resolution(raw: &str) -> Result<(&'static str, &'static st
     } else {
         return Err(AppError::new(
             "input",
-            format!("千问 HappyWan 仅支持 480P、720P、1080P 分辨率：{trimmed}"),
+            format!("千问仅支持 480P、720P、1080P 分辨率：{trimmed}"),
         ));
     };
     let ratio = if let Some(inner) = trimmed
@@ -58,7 +81,7 @@ pub fn parse_happywan_resolution(raw: &str) -> Result<(&'static str, &'static st
             _ => {
                 return Err(AppError::new(
                     "input",
-                    format!("千问 HappyWan 宽高比不受支持：{trimmed}（可选 adaptive、21:9、16:9、4:3、1:1、3:4、9:16）"),
+                    format!("千问宽高比不受支持：{trimmed}（可选 adaptive、21:9、16:9、4:3、1:1、3:4、9:16）"),
                 ));
             }
         }
@@ -75,10 +98,78 @@ pub fn parse_happywan_resolution(raw: &str) -> Result<(&'static str, &'static st
     } else {
         return Err(AppError::new(
             "input",
-            format!("无法解析千问 HappyWan 分辨率与宽高比：{trimmed}"),
+            format!("无法解析千问分辨率与宽高比：{trimmed}"),
         ));
     };
     Ok((resolution, ratio))
+}
+
+pub fn parse_xiaoyunque_resolution(raw: &str) -> Result<(&'static str, &'static str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new("input", "请填写小云雀分辨率"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let resolution = if lower.starts_with("1080p") {
+        "1080p"
+    } else if lower.starts_with("720p") {
+        "720p"
+    } else if lower.starts_with("480p") {
+        "480p"
+    } else {
+        return Err(AppError::new(
+            "input",
+            format!("小云雀仅支持 480p、720p、1080p 分辨率：{trimmed}"),
+        ));
+    };
+    let ratio = if let Some(inner) = trimmed
+        .find(['(', '（'])
+        .and_then(|start| {
+            trimmed[start + 1..]
+                .find([')', '）'])
+                .map(|len| &trimmed[start + 1..start + 1 + len])
+        })
+        .or_else(|| trimmed.split_once('-').map(|(_, rest)| rest))
+    {
+        match inner.trim().to_ascii_lowercase().as_str() {
+            "16:9" => "16:9",
+            "9:16" => "9:16",
+            "4:3" => "4:3",
+            "3:4" => "3:4",
+            "1:1" => "1:1",
+            _ => {
+                return Err(AppError::new(
+                    "input",
+                    format!("小云雀宽高比不受支持：{trimmed}（可选 16:9、9:16、4:3、3:4、1:1）"),
+                ));
+            }
+        }
+    } else if trimmed.contains('横') || lower == "480p" || lower == "720p" || lower == "1080p" {
+        "16:9"
+    } else if trimmed.contains('竖') {
+        "9:16"
+    } else {
+        return Err(AppError::new(
+            "input",
+            format!("无法解析小云雀分辨率与宽高比：{trimmed}"),
+        ));
+    };
+    Ok((resolution, ratio))
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccount {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_platform_type")]
+    pub platform: String,
+    #[serde(default)]
+    pub billing_mode: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub has_authorization: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -88,10 +179,16 @@ pub struct ApiProfile {
     pub name: String,
     #[serde(rename = "type", default = "default_platform_type")]
     pub platform_type: String,
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub model_families: Vec<String>,
     #[serde(default, alias = "baseUrl")]
     pub submit_url: String,
     #[serde(default)]
     pub query_url: String,
+    #[serde(default)]
+    pub upload_url: String,
     #[serde(default)]
     pub resolutions: String,
     #[serde(default)]
@@ -103,7 +200,18 @@ pub struct ApiProfile {
     #[serde(default)]
     pub watermark: bool,
     #[serde(default)]
+    pub prompt_extend: bool,
+    #[serde(default)]
     pub has_authorization: bool,
+}
+
+impl ApiProfile {
+    pub fn supports_model(&self, model_family: &str) -> bool {
+        let key = model_family.trim().to_ascii_lowercase();
+        self.model_families
+            .iter()
+            .any(|family| family.trim().eq_ignore_ascii_case(&key))
+    }
 }
 
 impl Default for ApiProfile {
@@ -112,13 +220,17 @@ impl Default for ApiProfile {
             id: String::new(),
             name: String::new(),
             platform_type: default_platform_type(),
+            provider_id: String::new(),
+            model_families: Vec::new(),
             submit_url: String::new(),
             query_url: String::new(),
+            upload_url: String::new(),
             resolutions: String::new(),
             default_seed: String::new(),
             model: String::new(),
             audio: true,
             watermark: false,
+            prompt_extend: false,
             has_authorization: false,
         }
     }
@@ -127,6 +239,10 @@ impl Default for ApiProfile {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Configuration {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub providers: Vec<PlatformAccount>,
     pub profiles: Vec<ApiProfile>,
     pub active_profile_id: String,
     #[serde(default)]
@@ -234,9 +350,273 @@ fn migrate_legacy_endpoints(profile: &mut ApiProfile) {
     }
 }
 
+fn deterministic_provider_uuid(seed: &str) -> String {
+    let digest = Sha256::digest(seed.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
+
+fn infer_provider_endpoint(platform: &str, submit_url: &str) -> (String, String) {
+    let trimmed = submit_url.trim();
+    if let Ok(url) = reqwest::Url::parse(trimmed) {
+        let origin = url.origin().ascii_serialization();
+        if platform == "qianwen" {
+            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+            if host == "token-plan.maas.qianwenaiapi.com" {
+                return (
+                    "https://token-plan.maas.qianwenaiapi.com/api/v1".into(),
+                    "token_plan".into(),
+                );
+            }
+            if host == "maas.qianwenaiapi.com" {
+                return ("https://maas.qianwenaiapi.com/api/v1".into(), "payg".into());
+            }
+            return (format!("{origin}/api/v1"), "custom".into());
+        }
+        return (origin, String::new());
+    }
+    match platform {
+        "qianwen" => ("https://maas.qianwenaiapi.com/api/v1".into(), "payg".into()),
+        "xiaoyunque" => ("https://xyq.jianying.com".into(), String::new()),
+        _ => ("https://autodl.art".into(), String::new()),
+    }
+}
+
+fn infer_model_families(platform: &str, model: &str) -> Vec<String> {
+    match platform {
+        "qianwen" => vec!["wan".into()],
+        "xiaoyunque" => {
+            let lower = model.trim().to_ascii_lowercase();
+            if lower.starts_with("minimax") {
+                vec!["h3".into()]
+            } else if lower.starts_with("wan") {
+                vec!["wan".into()]
+            } else {
+                vec!["seedance".into()]
+            }
+        }
+        _ => vec!["h3".into()],
+    }
+}
+
+fn default_provider_name(platform: &str, billing_mode: &str, index: usize) -> String {
+    let base = match (platform, billing_mode) {
+        ("qianwen", "token_plan") => "千问 Token Plan",
+        ("qianwen", "payg") => "千问按量付费",
+        ("qianwen", _) => "千问 AI 平台",
+        ("xiaoyunque", _) => "小云雀",
+        _ => "AutoDL",
+    };
+    if index <= 1 {
+        base.into()
+    } else {
+        format!("{base} ({index})")
+    }
+}
+
+/// Migrate v1 flat `ApiProfile` + per-profile tokens into the two-layer
+/// (`PlatformAccount` + `ModelRoute`) v2 layout without losing credentials or IDs.
+pub fn migrate_v1(
+    config: &Configuration,
+    legacy_tokens: &HashMap<String, String>,
+    provider_tokens: &HashMap<String, String>,
+) -> (Configuration, HashMap<String, String>) {
+    let is_v2 = config.schema_version >= 2 || !config.providers.is_empty();
+    let mut next = config.clone();
+    if next.default_resolution.is_empty() {
+        next.default_resolution = default_resolution();
+    }
+    if is_v2 {
+        next.schema_version = 2;
+        let mut next_tokens = provider_tokens.clone();
+        for profile in &mut next.profiles {
+            if profile.model_families.is_empty() {
+                profile.model_families =
+                    infer_model_families(&profile.platform_type, &profile.model);
+            }
+        }
+        for provider in &mut next.providers {
+            let has_token = next_tokens
+                .get(&provider.id)
+                .is_some_and(|v| !v.trim().is_empty());
+            provider.has_authorization = has_token;
+        }
+        for profile in &mut next.profiles {
+            let has_token = next_tokens
+                .get(&profile.provider_id)
+                .is_some_and(|v| !v.trim().is_empty());
+            profile.has_authorization = has_token;
+        }
+        // Keep keys clean if empty entries crept in
+        next_tokens.retain(|_, v| !v.trim().is_empty());
+        return (next, next_tokens);
+    }
+
+    // Empty v1 configuration: simply upgrade version flag.
+    if next.profiles.is_empty() {
+        next.schema_version = 2;
+        return (next, provider_tokens.clone());
+    }
+
+    let mut providers: Vec<PlatformAccount> = Vec::new();
+    let mut next_tokens: HashMap<String, String> = provider_tokens.clone();
+    let mut group_to_provider: HashMap<(String, String, String), String> = HashMap::new();
+    let mut kind_counts: HashMap<(String, String), usize> = HashMap::new();
+
+    for profile in &mut next.profiles {
+        let mut platform = profile.platform_type.trim().to_ascii_lowercase();
+        if platform.is_empty() {
+            platform = default_platform_type();
+        }
+        profile.platform_type = platform.clone();
+        if platform == "autodl" {
+            migrate_legacy_endpoints(profile);
+        }
+        if profile.model_families.is_empty() {
+            profile.model_families = infer_model_families(&platform, &profile.model);
+        }
+
+        let token = legacy_tokens
+            .get(&profile.id)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if !profile.provider_id.is_empty() {
+                    next_tokens
+                        .get(&profile.provider_id)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+
+        let (base_url, billing_mode) = infer_provider_endpoint(&platform, &profile.submit_url);
+        let group_key = (platform.clone(), base_url.clone(), token.clone());
+        let provider_id = if let Some(existing_id) = group_to_provider.get(&group_key) {
+            existing_id.clone()
+        } else {
+            let count = kind_counts
+                .entry((platform.clone(), billing_mode.clone()))
+                .and_modify(|c| *c += 1)
+                .or_insert(1);
+            let id = deterministic_provider_uuid(&format!(
+                "drama-craft-provider-v2:{platform}:{base_url}:{count}:{token}"
+            ));
+            let has_authorization = !token.is_empty();
+            if has_authorization {
+                next_tokens.insert(id.clone(), token.clone());
+            }
+            providers.push(PlatformAccount {
+                id: id.clone(),
+                name: default_provider_name(&platform, &billing_mode, *count),
+                platform: platform.clone(),
+                billing_mode,
+                base_url,
+                has_authorization,
+            });
+            group_to_provider.insert(group_key, id.clone());
+            id
+        };
+        profile.provider_id = provider_id;
+        profile.has_authorization = !token.is_empty();
+    }
+
+    let mut migrated_active: HashMap<String, String> = HashMap::new();
+    for (raw_key, id) in &next.active_profile_ids {
+        let mapped_family = match raw_key.trim().to_ascii_lowercase().as_str() {
+            "autodl" | "h3" => "h3",
+            "qianwen" | "wan" => "wan",
+            "seedance" => "seedance",
+            _ => continue,
+        };
+        if next
+            .profiles
+            .iter()
+            .any(|p| p.id == *id && p.supports_model(mapped_family))
+        {
+            migrated_active
+                .entry(mapped_family.into())
+                .or_insert_with(|| id.clone());
+        }
+    }
+    if let Some(active) = next
+        .profiles
+        .iter()
+        .find(|p| p.id == next.active_profile_id)
+    {
+        for family in &active.model_families {
+            migrated_active
+                .entry(family.clone())
+                .or_insert_with(|| active.id.clone());
+        }
+    }
+    for family in VALID_MODEL_FAMILIES {
+        if !migrated_active.contains_key(family) {
+            if let Some(first) = next.profiles.iter().find(|p| p.supports_model(family)) {
+                migrated_active.insert(family.into(), first.id.clone());
+            }
+        }
+    }
+
+    next.schema_version = 2;
+    next.providers = providers;
+    next.active_profile_ids = migrated_active;
+    if next.active_profile_id.is_empty()
+        || !next.profiles.iter().any(|p| p.id == next.active_profile_id)
+    {
+        next.active_profile_id = next
+            .active_profile_ids
+            .get("h3")
+            .or_else(|| next.active_profile_ids.get("wan"))
+            .or_else(|| next.active_profile_ids.get("seedance"))
+            .cloned()
+            .unwrap_or_else(|| {
+                next.profiles
+                    .first()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default()
+            });
+    }
+    next_tokens.retain(|_, v| !v.trim().is_empty());
+    (next, next_tokens)
+}
+
 impl Configuration {
+    pub fn active_profile_id_for_model(&self, model_family: &str) -> Option<&str> {
+        let key = model_family.trim().to_ascii_lowercase();
+        let target = if key.is_empty() { "h3" } else { key.as_str() };
+        if let Some(id) = self.active_profile_ids.get(target) {
+            if self
+                .profiles
+                .iter()
+                .any(|p| p.id == *id && p.supports_model(target))
+            {
+                return Some(id.as_str());
+            }
+        }
+        if self
+            .profiles
+            .iter()
+            .any(|p| p.id == self.active_profile_id && p.supports_model(target))
+        {
+            return Some(self.active_profile_id.as_str());
+        }
+        self.profiles
+            .iter()
+            .find(|p| p.supports_model(target))
+            .map(|p| p.id.as_str())
+    }
+
     pub fn active_profile_id_for(&self, platform: &str) -> Option<&str> {
         let key = platform.trim().to_ascii_lowercase();
+        if VALID_MODEL_FAMILIES.contains(&key.as_str()) {
+            return self.active_profile_id_for_model(&key);
+        }
         if let Some(id) = self.active_profile_ids.get(&key) {
             if self
                 .profiles
@@ -253,10 +633,49 @@ impl Configuration {
         {
             return Some(self.active_profile_id.as_str());
         }
-        None
+        self.profiles
+            .iter()
+            .find(|p| p.platform_type.eq_ignore_ascii_case(&key))
+            .map(|p| p.id.as_str())
     }
 
     pub fn normalize(mut self) -> Result<Self> {
+        self.schema_version = 2;
+
+        // Validate platform accounts (can exist even before routes are added).
+        let mut provider_ids = HashSet::new();
+        let mut providers_by_id: HashMap<String, (String, String)> = HashMap::new();
+        for provider in &mut self.providers {
+            if uuid::Uuid::parse_str(&provider.id).is_err() {
+                return Err(AppError::new("config", "平台账号标识无效"));
+            }
+            if !provider_ids.insert(provider.id.clone()) {
+                return Err(AppError::new("config", "平台账号标识重复"));
+            }
+            provider.name = provider.name.trim().to_owned();
+            if provider.name.is_empty() {
+                return Err(AppError::new("config", "请填写平台账号名称"));
+            }
+            provider.platform = provider.platform.trim().to_ascii_lowercase();
+            if !VALID_PLATFORMS.contains(&provider.platform.as_str()) {
+                return Err(AppError::new(
+                    "config",
+                    "不支持的平台类型，可选 AutoDL、千问 AI 平台或小云雀",
+                ));
+            }
+            provider.billing_mode = provider.billing_mode.trim().to_ascii_lowercase();
+            provider.base_url = provider.base_url.trim().trim_end_matches('/').to_owned();
+            if provider.base_url.is_empty() {
+                provider.base_url = infer_provider_endpoint(&provider.platform, "").0;
+            } else {
+                validate_http_url(&provider.base_url, "平台基础地址")?;
+            }
+            providers_by_id.insert(
+                provider.id.clone(),
+                (provider.platform.clone(), provider.base_url.clone()),
+            );
+        }
+
         if self.profiles.is_empty() {
             self.active_profile_id.clear();
             self.active_profile_ids.clear();
@@ -265,8 +684,9 @@ impl Configuration {
             }
             return Ok(self);
         }
+
         let mut ids = HashSet::new();
-        let mut platforms_by_id: HashMap<String, String> = HashMap::new();
+        let mut families_by_id: HashMap<String, Vec<String>> = HashMap::new();
         for profile in &mut self.profiles {
             if profile.id != "legacy" && uuid::Uuid::parse_str(&profile.id).is_err() {
                 return Err(AppError::new("config", "API 配置标识无效"));
@@ -275,105 +695,179 @@ impl Configuration {
                 return Err(AppError::new("config", "API 配置标识重复"));
             }
             profile.name = profile.name.trim().to_owned();
-            profile.platform_type = profile.platform_type.trim().to_ascii_lowercase();
-            if profile.platform_type.is_empty() {
-                profile.platform_type = default_platform_type();
+            if profile.name.is_empty() {
+                return Err(AppError::new("config", "请填写配置名称"));
             }
-            if !matches!(profile.platform_type.as_str(), "autodl" | "qianwen") {
-                return Err(AppError::new(
-                    "config",
-                    "暂不支持的 API 类型，当前仅支持 AutoDL 与千问 HappyWan",
-                ));
+            profile.provider_id = profile.provider_id.trim().to_owned();
+            let Some((provider_platform, provider_base_url)) =
+                providers_by_id.get(&profile.provider_id).cloned()
+            else {
+                return Err(AppError::new("config", "请为模型配置选择有效的平台账号"));
+            };
+            profile.platform_type = provider_platform;
+
+            // Normalize and validate model_families
+            let mut normalized_families = Vec::new();
+            let mut seen_families = HashSet::new();
+            for raw_family in &profile.model_families {
+                let key = raw_family.trim().to_ascii_lowercase();
+                if key.is_empty() {
+                    continue;
+                }
+                if !VALID_MODEL_FAMILIES.contains(&key.as_str()) {
+                    return Err(AppError::new("config", "适用项目模型族无效"));
+                }
+                if seen_families.insert(key.clone()) {
+                    normalized_families.push(key);
+                }
             }
+            if normalized_families.is_empty() {
+                return Err(AppError::new("config", "请至少选择一个适用项目模型族"));
+            }
+            profile.model_families = normalized_families;
+
             if profile.platform_type == "autodl" {
                 migrate_legacy_endpoints(profile);
                 profile.model.clear();
-            } else {
+                profile.upload_url.clear();
+                profile.prompt_extend = false;
+            } else if profile.platform_type == "qianwen" {
                 profile.model = profile.model.trim().to_owned();
                 if profile.model.is_empty() {
                     return Err(AppError::new(
                         "config",
-                        "请填写千问模型名称（如 happywan 或 happywan-prime）",
+                        "请填写千问模型名称（如 happywan、happywan-prime 或 wan3.0-video）",
                     ));
                 }
                 if profile.model.chars().any(char::is_whitespace) {
                     return Err(AppError::new("config", "模型名称不能包含空白字符"));
                 }
+                if profile.submit_url.trim().is_empty() {
+                    profile.submit_url = format!(
+                        "{provider_base_url}/services/aigc/video-generation/video-synthesis"
+                    );
+                }
+                if profile.query_url.trim().is_empty() {
+                    profile.query_url = format!("{provider_base_url}/tasks/{{task_id}}");
+                }
                 profile.default_seed.clear();
+                profile.upload_url.clear();
+            } else if profile.platform_type == "xiaoyunque" {
+                profile.model = profile.model.trim().to_owned();
+                if profile.model.is_empty() {
+                    return Err(AppError::new(
+                        "config",
+                        "请填写小云雀模型名称（如 MiniMax-H3、wan3.0 或 Seedance_2.5）",
+                    ));
+                }
+                if profile.model.chars().any(char::is_whitespace) {
+                    return Err(AppError::new("config", "模型名称不能包含空白字符"));
+                }
+                if profile.submit_url.trim().is_empty() {
+                    profile.submit_url = format!("{provider_base_url}/api/biz/v1/skill/submit_run");
+                }
+                if profile.query_url.trim().is_empty() {
+                    profile.query_url =
+                        format!("{provider_base_url}/api/biz/v1/agent/query_generate_video_result");
+                }
+                if profile.upload_url.trim().is_empty() {
+                    profile.upload_url =
+                        format!("{provider_base_url}/api/biz/v1/skill/upload_file");
+                }
+                profile.default_seed.clear();
+                profile.prompt_extend = false;
             }
+
             profile.submit_url = profile.submit_url.trim().trim_end_matches('/').to_owned();
             profile.query_url = profile.query_url.trim().to_owned();
+            profile.upload_url = profile.upload_url.trim().trim_end_matches('/').to_owned();
             profile.default_seed = profile.default_seed.trim().to_owned();
             validate_http_url(&profile.submit_url, "提交任务地址")?;
             let query = validate_http_url(
                 &profile.query_url.replace("{task_id}", "task-id"),
                 "查询任务地址",
             )?;
-            if !profile.query_url.contains("{task_id}") && query.path().trim_matches('/').is_empty()
+            if profile.platform_type != "xiaoyunque"
+                && !profile.query_url.contains("{task_id}")
+                && query.path().trim_matches('/').is_empty()
             {
                 return Err(AppError::new(
                     "config",
                     "查询任务地址须包含 {task_id}，或指向可追加 task_id 的路径",
                 ));
             }
+            if profile.platform_type == "xiaoyunque" {
+                validate_http_url(&profile.upload_url, "素材上传地址")?;
+            }
+
             let resolutions = parse_resolutions_json(&profile.resolutions)?;
             if profile.platform_type == "qianwen" {
                 for item in &resolutions {
                     parse_happywan_resolution(item)?;
                 }
+            } else if profile.platform_type == "xiaoyunque" {
+                for item in &resolutions {
+                    parse_xiaoyunque_resolution(item)?;
+                }
             }
             profile.resolutions = serde_json::to_string(&resolutions).unwrap_or_default();
-            if profile.name.is_empty() {
-                return Err(AppError::new("config", "请填写配置名称"));
-            }
             if profile.platform_type == "autodl"
                 && !profile.default_seed.is_empty()
                 && profile.default_seed.parse::<i64>().is_err()
             {
                 return Err(AppError::new("config", "默认 seed 须为整数，或留空"));
             }
-            platforms_by_id.insert(profile.id.clone(), profile.platform_type.clone());
+            families_by_id.insert(profile.id.clone(), profile.model_families.clone());
         }
 
         let mut normalized_active_ids: HashMap<String, String> = HashMap::new();
-        for (platform, id) in &self.active_profile_ids {
-            let key = platform.trim().to_ascii_lowercase();
+        for (family, id) in &self.active_profile_ids {
+            let key = family.trim().to_ascii_lowercase();
+            if !VALID_MODEL_FAMILIES.contains(&key.as_str()) {
+                continue;
+            }
             let id = id.trim();
             if id.is_empty() {
                 continue;
             }
-            let Some(actual_platform) = platforms_by_id.get(id) else {
+            let Some(route_families) = families_by_id.get(id) else {
                 return Err(AppError::new("config", "请选择有效的默认 API 配置"));
             };
-            if actual_platform != &key {
-                return Err(AppError::new("config", "默认 API 配置与平台类型不匹配"));
+            if !route_families.iter().any(|item| item == &key) {
+                return Err(AppError::new(
+                    "config",
+                    "默认 API 配置不支持对应的项目模型族",
+                ));
             }
             normalized_active_ids.insert(key, id.to_owned());
         }
         if !self.active_profile_id.is_empty() {
-            let Some(active_platform) = platforms_by_id.get(&self.active_profile_id) else {
+            let Some(route_families) = families_by_id.get(&self.active_profile_id) else {
                 return Err(AppError::new("config", "请选择当前使用的 API 配置"));
             };
-            normalized_active_ids
-                .entry(active_platform.clone())
-                .or_insert_with(|| self.active_profile_id.clone());
+            for family in route_families {
+                normalized_active_ids
+                    .entry(family.clone())
+                    .or_insert_with(|| self.active_profile_id.clone());
+            }
         } else if let Some(first_active) = normalized_active_ids
-            .get("autodl")
-            .or_else(|| normalized_active_ids.get("qianwen"))
+            .get("h3")
+            .or_else(|| normalized_active_ids.get("wan"))
+            .or_else(|| normalized_active_ids.get("seedance"))
             .cloned()
         {
             self.active_profile_id = first_active;
         } else {
-            return Err(AppError::new("config", "请选择当前使用的 API 配置"));
+            self.active_profile_id = self.profiles[0].id.clone();
         }
-        for platform in ["autodl", "qianwen"] {
-            if !normalized_active_ids.contains_key(platform) {
+        for family in VALID_MODEL_FAMILIES {
+            if !normalized_active_ids.contains_key(family) {
                 if let Some(first) = self
                     .profiles
                     .iter()
-                    .find(|profile| profile.platform_type == platform)
+                    .find(|profile| profile.supports_model(family))
                 {
-                    normalized_active_ids.insert(platform.into(), first.id.clone());
+                    normalized_active_ids.insert(family.into(), first.id.clone());
                 }
             }
         }
@@ -401,12 +895,28 @@ impl Configuration {
 mod tests {
     use super::*;
 
+    fn autodl_provider() -> PlatformAccount {
+        PlatformAccount {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "AutoDL 测试".into(),
+            platform: "autodl".into(),
+            billing_mode: String::new(),
+            base_url: "https://example.test".into(),
+            has_authorization: true,
+        }
+    }
+
     fn config() -> Configuration {
+        let provider = autodl_provider();
         Configuration {
+            schema_version: 2,
+            providers: vec![provider.clone()],
             profiles: vec![ApiProfile {
                 id: "legacy".into(),
                 name: " Default ".into(),
                 platform_type: "autodl".into(),
+                provider_id: provider.id,
+                model_families: vec!["h3".into()],
                 submit_url: " https://example.test/api/submit ".into(),
                 query_url: "https://example.test/api/result/{task_id}".into(),
                 resolutions: r#"["480p横(864*480)","768p横(1376*768)"]"#.into(),
@@ -428,7 +938,7 @@ mod tests {
             "https://example.test/api/submit"
         );
         assert_eq!(normalized.profiles[0].name, "Default");
-        assert_eq!(normalized.active_profile_id_for("autodl"), Some("legacy"));
+        assert_eq!(normalized.active_profile_id_for_model("h3"), Some("legacy"));
         let mut invalid = config();
         invalid.active_profile_id = "missing".into();
         assert!(invalid.normalize().is_err());
@@ -436,7 +946,17 @@ mod tests {
         duplicate.profiles.push(duplicate.profiles[0].clone());
         assert!(duplicate.normalize().is_err());
 
+        let mut orphan = config();
+        orphan.profiles[0].provider_id = uuid::Uuid::new_v4().to_string();
+        assert!(orphan.normalize().is_err());
+
+        let mut no_family = config();
+        no_family.profiles[0].model_families.clear();
+        assert!(no_family.normalize().is_err());
+
         let empty = Configuration {
+            schema_version: 2,
+            providers: Vec::new(),
             profiles: Vec::new(),
             active_profile_id: "deleted-profile".into(),
             active_profile_ids: HashMap::new(),
@@ -448,41 +968,149 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_base_url_profiles() {
+    fn migrates_v1_profiles_and_deduplicates_shared_platform_tokens() {
+        let p1 = uuid::Uuid::new_v4().to_string();
+        let p2 = uuid::Uuid::new_v4().to_string();
+        let p3 = uuid::Uuid::new_v4().to_string();
+        let p4 = uuid::Uuid::new_v4().to_string();
         let legacy = Configuration {
-            profiles: vec![ApiProfile {
-                id: "legacy".into(),
-                name: "旧配置".into(),
-                platform_type: String::new(),
-                submit_url: "https://autodl.art/api/v1/comfyui/comfyui_workflow/minimax_h3_zm_u30"
-                    .into(),
-                query_url: String::new(),
-                resolutions: String::new(),
-                default_seed: String::new(),
-                has_authorization: false,
-                ..Default::default()
-            }],
+            schema_version: 0,
+            providers: Vec::new(),
+            profiles: vec![
+                ApiProfile {
+                    id: "legacy".into(),
+                    name: "AutoDL U30".into(),
+                    platform_type: String::new(),
+                    submit_url:
+                        "https://autodl.art/api/v1/comfyui/comfyui_workflow/minimax_h3_zm_u30"
+                            .into(),
+                    ..Default::default()
+                },
+                ApiProfile {
+                    id: p1.clone(),
+                    name: "AutoDL 803".into(),
+                    platform_type: "autodl".into(),
+                    submit_url:
+                        "https://autodl.art/api/v1/comfyui/comfyui_workflow/minimax_h3_803".into(),
+                    ..Default::default()
+                },
+                ApiProfile {
+                    id: p2.clone(),
+                    name: "AutoDL 另一账号".into(),
+                    platform_type: "autodl".into(),
+                    submit_url:
+                        "https://autodl.art/api/v1/comfyui/comfyui_workflow/minimax_h3_zm_u24"
+                            .into(),
+                    ..Default::default()
+                },
+                ApiProfile {
+                    id: p3.clone(),
+                    name: "千问 HappyWan".into(),
+                    platform_type: "qianwen".into(),
+                    submit_url:
+                        "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis"
+                            .into(),
+                    query_url: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}".into(),
+                    resolutions: r#"["720P横(16:9)"]"#.into(),
+                    model: "happywan".into(),
+                    ..Default::default()
+                },
+                ApiProfile {
+                    id: p4.clone(),
+                    name: "千问 Prime".into(),
+                    platform_type: "qianwen".into(),
+                    submit_url:
+                        "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis"
+                            .into(),
+                    query_url: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}".into(),
+                    resolutions: r#"["720P横(16:9)"]"#.into(),
+                    model: "happywan-prime".into(),
+                    ..Default::default()
+                },
+            ],
             active_profile_id: "legacy".into(),
-            active_profile_ids: HashMap::new(),
+            active_profile_ids: HashMap::from([
+                ("autodl".into(), p1.clone()),
+                ("qianwen".into(), p4.clone()),
+            ]),
             default_resolution: String::new(),
-        }
-        .normalize()
-        .unwrap();
-        let profile = &legacy.profiles[0];
-        assert_eq!(profile.platform_type, "autodl");
-        assert!(profile.query_url.contains("{task_id}"));
-        assert!(profile.resolutions.contains("960p横"));
-        assert_eq!(profile.default_seed, "548628410878779");
+        };
+        let legacy_tokens = HashMap::from([
+            ("legacy".into(), "Token same".into()),
+            (p1.clone(), " Token same ".into()),
+            (p2.clone(), "Token other".into()),
+            (p3.clone(), "sk-ws-shared".into()),
+            (p4.clone(), "sk-ws-shared".into()),
+        ]);
+
+        let (migrated, provider_tokens) = migrate_v1(&legacy, &legacy_tokens, &HashMap::new());
+        assert_eq!(migrated.schema_version, 2);
+        // Should collapse to 3 providers: AutoDL #1 (same token), AutoDL #2 (other), Qianwen PAYG
+        assert_eq!(migrated.providers.len(), 3);
+        assert_eq!(
+            migrated.profiles[0].provider_id,
+            migrated.profiles[1].provider_id
+        );
+        assert_ne!(
+            migrated.profiles[0].provider_id,
+            migrated.profiles[2].provider_id
+        );
+        assert_eq!(
+            migrated.profiles[3].provider_id,
+            migrated.profiles[4].provider_id
+        );
+        assert_eq!(
+            provider_tokens
+                .get(&migrated.profiles[3].provider_id)
+                .map(String::as_str),
+            Some("sk-ws-shared")
+        );
+        assert_eq!(
+            migrated.active_profile_id_for_model("h3"),
+            Some(p1.as_str())
+        );
+        assert_eq!(
+            migrated.active_profile_id_for_model("wan"),
+            Some(p4.as_str())
+        );
+        assert!(migrated.profiles[0].query_url.contains("{task_id}"));
+        assert!(migrated.profiles[0].resolutions.contains("960p横"));
+        assert_eq!(migrated.profiles[0].default_seed, "548628410878779");
+        assert!(migrated.clone().normalize().is_ok());
     }
 
     #[test]
-    fn normalizes_qianwen_happywan_profiles_and_keeps_per_platform_defaults() {
-        let wan_id = uuid::Uuid::new_v4().to_string();
+    fn supports_cross_platform_routes_and_xiaoyunque_validation() {
         let mut cfg = config();
+        let qianwen_provider = PlatformAccount {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "千问按量".into(),
+            platform: "qianwen".into(),
+            billing_mode: "payg".into(),
+            base_url: "https://maas.qianwenaiapi.com/api/v1".into(),
+            has_authorization: true,
+        };
+        let xyq_provider = PlatformAccount {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "小云雀主账号".into(),
+            platform: "xiaoyunque".into(),
+            billing_mode: String::new(),
+            base_url: "https://xyq.jianying.com".into(),
+            has_authorization: true,
+        };
+        cfg.providers.push(qianwen_provider.clone());
+        cfg.providers.push(xyq_provider.clone());
+
+        let wan_id = uuid::Uuid::new_v4().to_string();
+        let xyq_h3_id = uuid::Uuid::new_v4().to_string();
+        let xyq_seedance_id = uuid::Uuid::new_v4().to_string();
+
         cfg.profiles.push(ApiProfile {
             id: wan_id.clone(),
             name: " HappyWan ".into(),
             platform_type: "qianwen".into(),
+            provider_id: qianwen_provider.id.clone(),
+            model_families: vec!["wan".into()],
             submit_url: "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis/".into(),
             query_url: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}".into(),
             resolutions: r#"["720P横(16:9)","1080P竖(9:16)","720P自适应(adaptive)"]"#.into(),
@@ -490,23 +1118,72 @@ mod tests {
             model: " happywan-prime ".into(),
             audio: true,
             watermark: false,
-            has_authorization: false,
+            ..Default::default()
+        });
+        cfg.profiles.push(ApiProfile {
+            id: xyq_h3_id.clone(),
+            name: "小云雀 MiniMax-H3".into(),
+            platform_type: "xiaoyunque".into(),
+            provider_id: xyq_provider.id.clone(),
+            model_families: vec!["h3".into()],
+            resolutions: r#"["720p横(16:9)","720p竖(9:16)"]"#.into(),
+            model: "MiniMax-H3".into(),
+            ..Default::default()
+        });
+        cfg.profiles.push(ApiProfile {
+            id: xyq_seedance_id.clone(),
+            name: "小云雀 Seedance 2.5".into(),
+            platform_type: "xiaoyunque".into(),
+            provider_id: xyq_provider.id.clone(),
+            model_families: vec!["seedance".into()],
+            resolutions: r#"["720p横(16:9)","480p竖(9:16)"]"#.into(),
+            model: "Seedance_2.5".into(),
+            ..Default::default()
         });
         cfg.active_profile_ids
-            .insert("qianwen".into(), wan_id.clone());
+            .insert("h3".into(), xyq_h3_id.clone());
+        cfg.active_profile_ids.insert("wan".into(), wan_id.clone());
+        cfg.active_profile_ids
+            .insert("seedance".into(), xyq_seedance_id.clone());
 
         let normalized = cfg.normalize().unwrap();
-        assert_eq!(normalized.active_profile_id_for("autodl"), Some("legacy"));
         assert_eq!(
-            normalized.active_profile_id_for("qianwen"),
+            normalized.active_profile_id_for_model("h3"),
+            Some(xyq_h3_id.as_str())
+        );
+        assert_eq!(
+            normalized.active_profile_id_for_model("wan"),
             Some(wan_id.as_str())
         );
+        assert_eq!(
+            normalized.active_profile_id_for_model("seedance"),
+            Some(xyq_seedance_id.as_str())
+        );
+
+        let xyq = normalized
+            .profiles
+            .iter()
+            .find(|p| p.id == xyq_h3_id)
+            .unwrap();
+        assert_eq!(
+            xyq.submit_url,
+            "https://xyq.jianying.com/api/biz/v1/skill/submit_run"
+        );
+        assert_eq!(
+            xyq.query_url,
+            "https://xyq.jianying.com/api/biz/v1/agent/query_generate_video_result"
+        );
+        assert_eq!(
+            xyq.upload_url,
+            "https://xyq.jianying.com/api/biz/v1/skill/upload_file"
+        );
+
         let wan = normalized.profiles.iter().find(|p| p.id == wan_id).unwrap();
         assert_eq!(wan.model, "happywan-prime");
         assert_eq!(wan.default_seed, "");
         assert!(!wan.submit_url.ends_with('/'));
 
-        // Reject missing model or invalid resolution for qianwen
+        // Reject missing model or invalid resolution for qianwen/xiaoyunque
         let mut no_model = normalized.clone();
         no_model.profiles[1].model.clear();
         assert!(no_model.normalize().is_err());
@@ -514,10 +1191,14 @@ mod tests {
         let mut bad_res = normalized.clone();
         bad_res.profiles[1].resolutions = r#"["768p横"]"#.into();
         assert!(bad_res.normalize().is_err());
+
+        let mut bad_xyq_res = normalized.clone();
+        bad_xyq_res.profiles[2].resolutions = r#"["720p自适应(adaptive)"]"#.into();
+        assert!(bad_xyq_res.normalize().is_err());
     }
 
     #[test]
-    fn parses_happywan_resolutions_and_maps_project_models() {
+    fn parses_resolutions_and_normalizes_model_families() {
         assert_eq!(
             parse_happywan_resolution("720P横(16:9)").unwrap(),
             ("720P", "16:9")
@@ -545,9 +1226,20 @@ mod tests {
         assert!(parse_happywan_resolution("768p横").is_err());
         assert!(parse_happywan_resolution("720P(5:4)").is_err());
 
-        assert_eq!(platform_for_project_model("h3").unwrap(), "autodl");
-        assert_eq!(platform_for_project_model("wan").unwrap(), "qianwen");
-        assert!(platform_for_project_model("seedance").is_err());
+        assert_eq!(
+            parse_xiaoyunque_resolution("720p横(16:9)").unwrap(),
+            ("720p", "16:9")
+        );
+        assert_eq!(
+            parse_xiaoyunque_resolution("1080P竖(9:16)").unwrap(),
+            ("1080p", "9:16")
+        );
+        assert!(parse_xiaoyunque_resolution("720p(adaptive)").is_err());
+
+        assert_eq!(normalize_model_family("h3").unwrap(), "h3");
+        assert_eq!(normalize_model_family("wan").unwrap(), "wan");
+        assert_eq!(normalize_model_family("seedance").unwrap(), "seedance");
+        assert!(normalize_model_family("unknown").is_err());
     }
 
     #[test]

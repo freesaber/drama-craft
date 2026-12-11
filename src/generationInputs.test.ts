@@ -3,6 +3,7 @@ import {
   generationPromptIssues,
   hasSelectedVideo,
   inferWanTaskMode,
+  isValidDurationForOptions,
   prepareGenerationSelection,
   regenerationSelections,
   replayGenerationReferences,
@@ -357,5 +358,32 @@ describe("generationInputs", () => {
       taskMode: "reference",
       seed: null,
     });
+  });
+
+  it("handles h3 vs seedance prompt dialects and option-based duration limits", () => {
+    expect(
+      isValidDurationForOptions(30, {
+        minDuration: 2,
+        maxDuration: 30,
+        supportsAutoDuration: false,
+      }),
+    ).toBe(true);
+    expect(
+      isValidDurationForOptions(-1, {
+        minDuration: 2,
+        maxDuration: 30,
+        supportsAutoDuration: false,
+      }),
+    ).toBe(false);
+
+    const sdPrepared = prepareGenerationSelection(
+      "以 @图片1 为首帧，使用 @音频1 音色。",
+      [{ reference: "frame.png", label: "@图1" }],
+      [{ reference: "voice.mp3", label: "@音频1" }],
+      [true],
+      [true],
+      "seedance",
+    );
+    expect(sdPrepared.prompt).toBe("以 @图1 为首帧，使用 @音频1 音色。");
   });
 });

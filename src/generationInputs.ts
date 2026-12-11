@@ -1,12 +1,23 @@
 import type {
   ApiPlatformType,
   EpisodeData,
+  ProjectVideoModel,
   ShotCard,
   WanTaskMode,
 } from "./types";
-import { matchConfiguredResolution } from "./videoWorkflows";
+import { matchConfiguredResolution, type VideoApiOptions } from "./videoWorkflows";
 
 export type InputAsset = { reference: string; label: string };
+export type PromptDialectOrPlatform = ApiPlatformType | ProjectVideoModel;
+
+function isAtTagDialect(dialect: PromptDialectOrPlatform): boolean {
+  return (
+    dialect === "qianwen" ||
+    dialect === "xiaoyunque" ||
+    dialect === "wan" ||
+    dialect === "seedance"
+  );
+}
 
 export interface PreparedGenerationSelection {
   prompt: string;
@@ -19,13 +30,28 @@ export interface GenerationPromptIssue {
   kind: "cancelled-reference" | "missing-reference";
 }
 
-export function isValidDurationForPlatform(
+export function isValidDurationForOptions(
   duration: number,
-  platformType: ApiPlatformType = "autodl",
+  options: Pick<
+    VideoApiOptions,
+    "minDuration" | "maxDuration" | "supportsAutoDuration"
+  >,
 ): boolean {
   if (!Number.isInteger(duration)) return false;
-  if (platformType === "qianwen") {
+  if (options.supportsAutoDuration && duration === -1) return true;
+  return duration >= options.minDuration && duration <= options.maxDuration;
+}
+
+export function isValidDurationForPlatform(
+  duration: number,
+  platformType: PromptDialectOrPlatform = "autodl",
+): boolean {
+  if (!Number.isInteger(duration)) return false;
+  if (platformType === "qianwen" || platformType === "wan") {
     return duration === -1 || (duration >= 2 && duration <= 45);
+  }
+  if (platformType === "xiaoyunque" || platformType === "seedance") {
+    return duration >= 2 && duration <= 30;
   }
   return duration >= 1 && duration <= 15;
 }
@@ -35,9 +61,16 @@ export function inferWanTaskMode(
   imageCount: number,
   audioCount: number,
 ): WanTaskMode {
-  if (imageCount === 1 && audioCount === 0) {
-    if (card.videoInputs.some((item) => /^first_frame$/i.test(item.param))) {
+  if (audioCount === 0 && imageCount >= 1 && imageCount <= 2) {
+    if (
+      card.videoInputs.some((item) =>
+        /^(?:first_frame|last_frame)$/i.test(item.param),
+      )
+    ) {
       return "first_frame";
+    }
+    if (imageCount === 2) {
+      return "reference";
     }
     if (
       card.videoInputs.some((item) =>
@@ -61,14 +94,14 @@ export function replayGenerationReferences(
   },
   fallbackImageRefs: string[],
   fallbackAudioRefs: string[],
-  platformType: ApiPlatformType = "autodl",
+  dialect: PromptDialectOrPlatform = "autodl",
 ) {
-  // For AutoDL, every valid video request has at least one image; an empty list
+  // For H3/AutoDL, valid requests normally include at least one image; an empty list
   // means legacy history written before input references were recorded.
-  // For Qianwen HappyWan, text-only generation can have an intentionally empty image list.
+  // For Wan / Seedance, text-only generation can have an intentionally empty image list.
   if (
     !Array.isArray(recorded.imageRefs) ||
-    (platformType !== "qianwen" && !recorded.imageRefs.length)
+    (!isAtTagDialect(dialect) && !recorded.imageRefs.length)
   ) {
     return {
       imageRefs: fallbackImageRefs,
@@ -90,20 +123,20 @@ export function regenerationSelections(
     imageRefs?: string[] | null;
     audioRefs?: string[] | null;
   },
-  platformType: ApiPlatformType = "autodl",
+  dialect: PromptDialectOrPlatform = "autodl",
 ) {
   const references = replayGenerationReferences(
     recorded,
     images.map((item) => item.reference),
     audios.map((item) => item.reference),
-    platformType,
+    dialect,
   );
   const selectedImages = new Set(references.imageRefs);
   const selectedAudios = new Set(references.audioRefs);
   return {
     images: images.map(
       (item, index) =>
-        (platformType !== "qianwen" && index === 0) ||
+        (!isAtTagDialect(dialect) && index === 0) ||
         selectedImages.has(item.reference),
     ),
     audios: audios.map((item) => selectedAudios.has(item.reference)),
@@ -114,9 +147,9 @@ function sourceSlot(
   item: InputAsset,
   kind: "Picture" | "Audio",
   index: number,
-  platformType: ApiPlatformType,
+  dialect: PromptDialectOrPlatform,
 ) {
-  if (platformType === "qianwen") {
+  if (isAtTagDialect(dialect)) {
     const pattern =
       kind === "Picture" ? /@?图片?\s*(\d+)/ : /@?音频\s*(\d+)/;
     const match = pattern.exec(item.label);
@@ -130,9 +163,9 @@ function tagPattern(
   kind: "Picture" | "Audio",
   slot: number,
   flags: string,
-  platformType: ApiPlatformType,
+  dialect: PromptDialectOrPlatform,
 ) {
-  if (platformType === "qianwen") {
+  if (isAtTagDialect(dialect)) {
     return kind === "Picture"
       ? new RegExp(`@图片?\\s*${slot}(?![0-9])`, flags)
       : new RegExp(`@音频\\s*${slot}(?![0-9])`, flags);
@@ -143,9 +176,9 @@ function tagPattern(
 function formatTag(
   kind: "Picture" | "Audio",
   slot: number,
-  platformType: ApiPlatformType,
+  dialect: PromptDialectOrPlatform,
 ) {
-  if (platformType === "qianwen") {
+  if (isAtTagDialect(dialect)) {
     return kind === "Picture" ? `@图${slot}` : `@音频${slot}`;
   }
   return `<${kind} ${slot}>`;
@@ -154,9 +187,9 @@ function formatTag(
 function cancelledMarker(
   kind: "Picture" | "Audio",
   slot: number,
-  platformType: ApiPlatformType,
+  dialect: PromptDialectOrPlatform,
 ) {
-  if (platformType === "qianwen") {
+  if (isAtTagDialect(dialect)) {
     return `⟦已取消 ${kind === "Picture" ? "图" : "音频"} ${slot}⟧`;
   }
   return `⟦已取消 ${kind} ${slot}⟧`;
@@ -167,38 +200,37 @@ function prepareReferences(
   items: InputAsset[],
   selected: readonly boolean[],
   kind: "Picture" | "Audio",
-  platformType: ApiPlatformType,
+  dialect: PromptDialectOrPlatform,
 ) {
   const entries = items.map((item, index) => ({
     item,
     selected: selected[index] !== false,
-    oldSlot: sourceSlot(item, kind, index, platformType),
+    oldSlot: sourceSlot(item, kind, index, dialect),
     placeholder: `\uE000${kind}-${index}\uE001`,
   }));
   let nextPrompt = prompt;
 
   for (const entry of entries.filter((item) => item.selected)) {
     nextPrompt = nextPrompt.replace(
-      tagPattern(kind, entry.oldSlot, "gi", platformType),
+      tagPattern(kind, entry.oldSlot, "gi", dialect),
       entry.placeholder,
     );
   }
 
   for (const entry of entries.filter((item) => !item.selected)) {
-    const declaration =
-      platformType === "qianwen"
-        ? new RegExp(
-            `^[ \\t]*(?:[-*]\\s*)?@(?:${kind === "Picture" ? "图片?" : "音频"})\\s*${entry.oldSlot}(?![0-9])[^\\r\\n]*[：:].*(?:\\r?\\n|$)`,
-            "gim",
-          )
-        : new RegExp(
-            `^[ \\t]*<${kind}\\s*${entry.oldSlot}>[ \\t]*[：:].*(?:\\r?\\n|$)`,
-            "gim",
-          );
+    const declaration = isAtTagDialect(dialect)
+      ? new RegExp(
+          `^[ \\t]*(?:[-*]\\s*)?@(?:${kind === "Picture" ? "图片?" : "音频"})\\s*${entry.oldSlot}(?![0-9])[^\\r\\n]*[：:].*(?:\\r?\\n|$)`,
+          "gim",
+        )
+      : new RegExp(
+          `^[ \\t]*<${kind}\\s*${entry.oldSlot}>[ \\t]*[：:].*(?:\\r?\\n|$)`,
+          "gim",
+        );
     nextPrompt = nextPrompt.replace(declaration, "");
     nextPrompt = nextPrompt.replace(
-      tagPattern(kind, entry.oldSlot, "gi", platformType),
-      cancelledMarker(kind, entry.oldSlot, platformType),
+      tagPattern(kind, entry.oldSlot, "gi", dialect),
+      cancelledMarker(kind, entry.oldSlot, dialect),
     );
   }
 
@@ -206,7 +238,7 @@ function prepareReferences(
   kept.forEach((entry, index) => {
     nextPrompt = nextPrompt.replaceAll(
       entry.placeholder,
-      formatTag(kind, index + 1, platformType),
+      formatTag(kind, index + 1, dialect),
     );
   });
 
@@ -222,21 +254,21 @@ export function prepareGenerationSelection(
   audios: InputAsset[],
   selectedImages: readonly boolean[],
   selectedAudios: readonly boolean[],
-  platformType: ApiPlatformType = "autodl",
+  dialect: PromptDialectOrPlatform = "autodl",
 ): PreparedGenerationSelection {
   const imageResult = prepareReferences(
     prompt,
     images,
     selectedImages,
     "Picture",
-    platformType,
+    dialect,
   );
   const audioResult = prepareReferences(
     imageResult.prompt,
     audios,
     selectedAudios,
     "Audio",
-    platformType,
+    dialect,
   );
   return {
     prompt: audioResult.prompt.replace(/\n{3,}/g, "\n\n").trim(),
@@ -249,11 +281,11 @@ export function generationPromptIssues(
   prompt: string,
   imageCount: number,
   audioCount: number,
-  platformType: ApiPlatformType = "autodl",
+  dialect: PromptDialectOrPlatform = "autodl",
 ): GenerationPromptIssue[] {
   const issues: GenerationPromptIssue[] = [];
   const seen = new Set<string>();
-  if (platformType === "qianwen") {
+  if (isAtTagDialect(dialect)) {
     for (const match of prompt.matchAll(/⟦已取消 (图|音频) (\d+)⟧/g)) {
       const tag = `@${match[1]}${match[2]}`;
       const key = `cancelled:${tag}`;
@@ -322,14 +354,14 @@ export function shotImageInputs(
   card: ShotCard,
   episode: EpisodeData,
   maxImages = 9,
-  platformType: ApiPlatformType = "autodl",
+  dialect: PromptDialectOrPlatform = "autodl",
 ): InputAsset[] {
   if (card.videoInputs.length)
     return card.videoInputs
       .filter((item) => item.kind === "image")
       .slice(0, maxImages)
       .map((item, index) => {
-        if (platformType === "qianwen") {
+        if (isAtTagDialect(dialect)) {
           const wanMatch = /@?图片?\s*(\d+)/.exec(item.tag);
           return {
             reference: item.reference,
@@ -363,14 +395,14 @@ export function shotAudioInputs(
   card: ShotCard,
   episode: EpisodeData,
   maxAudios = 3,
-  platformType: ApiPlatformType = "autodl",
+  dialect: PromptDialectOrPlatform = "autodl",
 ): InputAsset[] {
   if (card.videoInputs.length)
     return card.videoInputs
       .filter((item) => item.kind === "audio")
       .slice(0, maxAudios)
       .map((item, index) => {
-        if (platformType === "qianwen") {
+        if (isAtTagDialect(dialect)) {
           const wanMatch = /@?音频\s*(\d+)/.exec(item.tag);
           return {
             reference: item.reference,

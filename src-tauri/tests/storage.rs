@@ -616,12 +616,24 @@ fn creates_wan_project_rejects_seedance_and_locks_project_model() {
     let root = root(&temp);
     let voices = voice_library(&root);
 
-    // Seedance is currently unsupported and must not create a directory.
-    let err =
-        create_project_with_model(&root, "暂不支持项目", None, &voices, "seedance").unwrap_err();
+    // Unsupported custom model string is rejected without creating a directory.
+    let err = create_project_with_model(&root, "未知模型项目", None, &voices, "unknown-model")
+        .unwrap_err();
     assert_eq!(err.code, "config");
-    assert!(err.message.contains("Seedance"));
-    assert!(!root.join("暂不支持项目").exists());
+    assert!(!root.join("未知模型项目").exists());
+
+    // Create a Seedance project.
+    let seedance =
+        create_project_with_model(&root, "Seedance项目", None, &voices, "seedance").unwrap();
+    let (sd_meta, sd_warning) = load_project(&seedance).unwrap();
+    assert!(sd_warning.is_none());
+    assert_eq!(sd_meta.video_model, "seedance");
+    let sd_agents = fs::read_to_string(seedance.join("AGENTS.md")).unwrap();
+    assert!(sd_agents.contains("Seedance"));
+    assert!(sd_agents.contains("创建项目后已固定，不可修改"));
+    assert!(sd_agents.contains("@图1"));
+    assert!(sd_agents.contains("秦墨"));
+    assert!(configure_project_with_model(&seedance, None, &voices, Some("wan")).is_err());
 
     // Create a Wan (Qianwen HappyWan) project.
     let wan = create_project_with_model(&root, "千问项目", None, &voices, "wan").unwrap();

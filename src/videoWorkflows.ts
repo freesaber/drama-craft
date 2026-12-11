@@ -1,8 +1,9 @@
 import type {
-  ApiProfile,
   ApiPlatformType,
+  ApiProfile,
   GenerationProviderBinding,
   GenerationSettings,
+  PlatformAccount,
   ProjectVideoModel,
   SupportedVideoModel,
 } from "./types";
@@ -16,45 +17,44 @@ export const PROJECT_VIDEO_MODELS: {
 }[] = [
   {
     id: "h3",
-    label: "H3（MiniMax H3 · AutoDL）",
+    label: "H3（MiniMax H3）",
     shortLabel: "H3",
-    description: "1—15 秒，支持 1—9 张参考图与 0—3 段参考音频，使用 AutoDL 接口",
+    description:
+      "采用 MiniMax H3 六节结构与 <Picture N> / <d> 提示词范式，可在 AutoDL、小云雀等兼容平台运行",
     supported: true,
   },
   {
     id: "wan",
-    label: "Wan（千问 HappyWan）",
+    label: "Wan（HappyWan / Wan 3.0）",
     shortLabel: "Wan",
     description:
-      "2—45 秒或智能时长，支持首帧与全模态参考（最多 50 图 / 10 音频），使用千问 AI 平台接口",
+      "采用中文自然语言分镜与 @图N / @音频N 提示词范式，可在千问 AI 平台、小云雀等兼容平台运行",
     supported: true,
   },
   {
     id: "seedance",
-    label: "Seedance（暂不支持）",
+    label: "Seedance（Seedance 2.0 / 2.5）",
     shortLabel: "Seedance",
-    description: "当前版本暂未接入 Seedance，创建项目暂不可选",
-    supported: false,
+    description:
+      "采用 Seedance 中文分镜与 @图N / @音频N 提示词范式，可在小云雀等兼容平台运行",
+    supported: true,
   },
 ];
 
 export function normalizeProjectVideoModel(
   model?: string | null,
 ): SupportedVideoModel {
-  return model?.trim().toLowerCase() === "wan" ? "wan" : "h3";
-}
-
-export function platformForProjectModel(
-  model?: string | null,
-): ApiPlatformType {
-  return normalizeProjectVideoModel(model) === "wan" ? "qianwen" : "autodl";
+  const key = model?.trim().toLowerCase();
+  if (key === "wan") return "wan";
+  if (key === "seedance") return "seedance";
+  return "h3";
 }
 
 export function projectModelLabel(model?: string | null): string {
   const key = (model ?? "h3").trim().toLowerCase();
-  if (key === "wan") return "Wan · 千问 HappyWan";
-  if (key === "seedance") return "Seedance";
-  return "H3 · AutoDL";
+  if (key === "wan") return "Wan（HappyWan / Wan 3.0）";
+  if (key === "seedance") return "Seedance（Seedance 2.0 / 2.5）";
+  return "H3（MiniMax H3）";
 }
 
 export function projectModelBadge(model?: string | null): string {
@@ -62,6 +62,20 @@ export function projectModelBadge(model?: string | null): string {
   if (key === "wan") return "Wan";
   if (key === "seedance") return "Seedance";
   return "H3";
+}
+
+export function inferDefaultFamiliesForProfile(
+  platform: ApiPlatformType,
+  model = "",
+): ProjectVideoModel[] {
+  if (platform === "qianwen") return ["wan"];
+  if (platform === "xiaoyunque") {
+    const lower = model.trim().toLowerCase();
+    if (lower.startsWith("minimax")) return ["h3"];
+    if (lower.startsWith("wan")) return ["wan"];
+    return ["seedance"];
+  }
+  return ["h3"];
 }
 
 export function profileForVideoBinding(
@@ -78,13 +92,34 @@ export function profileForVideoBinding(
   );
 }
 
+export function providerForRoute(
+  settings: Pick<GenerationSettings, "providers">,
+  profile: Pick<ApiProfile, "providerId"> | undefined,
+): PlatformAccount | undefined {
+  if (!profile?.providerId) return undefined;
+  return settings.providers.find(
+    (provider) => provider.id === profile.providerId,
+  );
+}
+
+export function routeDisplayName(
+  profile: ApiProfile | undefined,
+  provider?: PlatformAccount,
+): string {
+  if (!profile) return "";
+  const name = profile.name.trim();
+  const providerName = provider?.name.trim();
+  return providerName ? `[${providerName}] ${name}` : name;
+}
+
 export function videoApiName(
   submitUrl: string | undefined,
   profile: ApiProfile | undefined,
+  provider?: PlatformAccount,
 ): string {
   if (!submitUrl) return "";
-  const name = profile?.name.trim();
-  if (name) return name;
+  const formatted = routeDisplayName(profile, provider);
+  if (formatted) return formatted;
   try {
     const url = new URL(submitUrl);
     return url.pathname.split("/").filter(Boolean).at(-1) ?? url.hostname;
@@ -95,8 +130,45 @@ export function videoApiName(
 
 export const API_PLATFORM_TYPES: { id: ApiPlatformType; label: string }[] = [
   { id: "autodl", label: "AutoDL" },
-  { id: "qianwen", label: "千问 HappyWan" },
+  { id: "qianwen", label: "千问 AI 平台" },
+  { id: "xiaoyunque", label: "小云雀" },
 ];
+
+export const PLATFORM_ENDPOINT_PRESETS: Record<
+  ApiPlatformType,
+  { id: string; billingMode: string; label: string; baseUrl: string }[]
+> = {
+  autodl: [
+    {
+      id: "autodl_official",
+      billingMode: "",
+      label: "AutoDL 官方默认",
+      baseUrl: "https://autodl.art",
+    },
+  ],
+  qianwen: [
+    {
+      id: "qianwen_payg",
+      billingMode: "payg",
+      label: "按量付费（sk-ws-...）",
+      baseUrl: "https://maas.qianwenaiapi.com/api/v1",
+    },
+    {
+      id: "qianwen_token_plan",
+      billingMode: "token_plan",
+      label: "Token Plan 套餐（sk-sp-...）",
+      baseUrl: "https://token-plan.maas.qianwenaiapi.com/api/v1",
+    },
+  ],
+  xiaoyunque: [
+    {
+      id: "xiaoyunque_official",
+      billingMode: "",
+      label: "小云雀官方默认",
+      baseUrl: "https://xyq.jianying.com",
+    },
+  ],
+};
 
 const RES_480P_H = "480p横(864*480)";
 const RES_480P_V = "480p竖(480*864)";
@@ -117,7 +189,73 @@ export const HAPPYWAN_DEFAULT_RESOLUTIONS = [
   "1080P自适应(adaptive)",
 ] as const;
 
-export const HAPPYWAN_MODEL_OPTIONS = ["happywan", "happywan-prime"] as const;
+export const HAPPYWAN_MODEL_OPTIONS = [
+  "happywan",
+  "happywan-prime",
+  "wan3.0-video",
+  "wan3.0-video-prime",
+] as const;
+
+export const XIAOYUNQUE_MODEL_OPTIONS = [
+  "MiniMax-H3",
+  "MiniMax-H3-Max",
+  "wan3.0",
+  "Seedance_2.5",
+  "seedance2.0_vision",
+  "seedance2.0_fast_vision",
+  "Seedance_2.0_mini",
+  "Seedance_2.0_mini_lite",
+  "happyhorse-1.1",
+] as const;
+
+export const XIAOYUNQUE_DEFAULT_RESOLUTIONS = [
+  "480p横(16:9)",
+  "720p横(16:9)",
+  "480p竖(9:16)",
+  "720p竖(9:16)",
+] as const;
+
+export const XIAOYUNQUE_1080P_RESOLUTIONS = [
+  "480p横(16:9)",
+  "720p横(16:9)",
+  "1080p横(16:9)",
+  "480p竖(9:16)",
+  "720p竖(9:16)",
+  "1080p竖(9:16)",
+] as const;
+
+export function parseXiaoyunqueResolution(
+  raw: string,
+): { resolution: "480p" | "720p" | "1080p"; ratio: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const resolution = lower.startsWith("1080p")
+    ? "1080p"
+    : lower.startsWith("720p")
+      ? "720p"
+      : lower.startsWith("480p")
+        ? "480p"
+        : null;
+  if (!resolution) return null;
+  const paren = /[(（]([^)）]+)[)）]/.exec(trimmed);
+  const dash = trimmed.includes("-") ? trimmed.split("-")[1] : undefined;
+  const inner = (paren?.[1] ?? dash)?.trim().toLowerCase();
+  const validRatios = new Set(["16:9", "9:16", "4:3", "3:4", "1:1"]);
+  if (inner !== undefined) {
+    return validRatios.has(inner) ? { resolution, ratio: inner } : null;
+  }
+  if (
+    trimmed.includes("横") ||
+    lower === "480p" ||
+    lower === "720p" ||
+    lower === "1080p"
+  ) {
+    return { resolution, ratio: "16:9" };
+  }
+  if (trimmed.includes("竖")) return { resolution, ratio: "9:16" };
+  return null;
+}
 
 export function parseHappyWanResolution(
   raw: string,
@@ -306,45 +444,117 @@ export const AUTODL_RESOLUTION_PRESETS = [
 
 export type AutodlPreset = (typeof AUTODL_RESOLUTION_PRESETS)[number];
 
-/** 千问 AI 平台 HappyWan 预设（按量付费与 Token Plan 套餐接口域名与 API Key 须匹配）。 */
+/** 千问 AI 平台模型预设 */
 export const QIANWEN_PRESETS = [
   {
-    id: "happywan_payg",
-    label: "happywan（按量付费 · 标准版）",
+    id: "happywan",
+    label: "happywan（标准版 · 2—45s）",
     model: "happywan",
-    submitUrl:
-      "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis",
-    queryUrl: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}",
+    modelFamilies: ["wan"] as ProjectVideoModel[],
     resolutions: HAPPYWAN_DEFAULT_RESOLUTIONS,
+    promptExtend: false,
   },
   {
-    id: "happywan_prime_payg",
-    label: "happywan-prime（按量付费 · 优速版）",
+    id: "happywan_prime",
+    label: "happywan-prime（优速版 · 2—45s）",
     model: "happywan-prime",
-    submitUrl:
-      "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis",
-    queryUrl: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}",
+    modelFamilies: ["wan"] as ProjectVideoModel[],
     resolutions: HAPPYWAN_DEFAULT_RESOLUTIONS,
+    promptExtend: false,
   },
   {
-    id: "happywan_token_plan",
-    label: "happywan（Token Plan 套餐）",
-    model: "happywan",
-    submitUrl:
-      "https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis",
-    queryUrl: "https://token-plan.maas.qianwenaiapi.com/api/v1/tasks/{task_id}",
+    id: "wan30_video",
+    label: "wan3.0-video（标准版 · 2—30s）",
+    model: "wan3.0-video",
+    modelFamilies: ["wan"] as ProjectVideoModel[],
     resolutions: HAPPYWAN_DEFAULT_RESOLUTIONS,
+    promptExtend: true,
+  },
+  {
+    id: "wan30_video_prime",
+    label: "wan3.0-video-prime（优速版 · 2—30s）",
+    model: "wan3.0-video-prime",
+    modelFamilies: ["wan"] as ProjectVideoModel[],
+    resolutions: HAPPYWAN_DEFAULT_RESOLUTIONS,
+    promptExtend: true,
   },
 ] as const;
 
 export type QianwenPreset = (typeof QIANWEN_PRESETS)[number];
 
-export function autodlApiProfile(id: string, preset: AutodlPreset): ApiProfile {
+/** 小云雀平台沉浸式短片模型预设 */
+export const XIAOYUNQUE_PRESETS = [
+  {
+    id: "xyq_minimax_h3",
+    label: "MiniMax-H3（VIP）",
+    model: "MiniMax-H3",
+    modelFamilies: ["h3"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_minimax_h3_max",
+    label: "MiniMax-H3-Max（VIP）",
+    model: "MiniMax-H3-Max",
+    modelFamilies: ["h3"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_wan30",
+    label: "wan3.0（VIP）",
+    model: "wan3.0",
+    modelFamilies: ["wan"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_25",
+    label: "Seedance_2.5（VIP · 30图/10音）",
+    model: "Seedance_2.5",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_20_vision",
+    label: "seedance2.0_vision（VIP · 支持1080p）",
+    model: "seedance2.0_vision",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_1080P_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_20_fast_vision",
+    label: "seedance2.0_fast_vision（VIP）",
+    model: "seedance2.0_fast_vision",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_20_mini",
+    label: "Seedance_2.0_mini（VIP）",
+    model: "Seedance_2.0_mini",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_20_mini_lite",
+    label: "Seedance_2.0_mini_lite（非VIP）",
+    model: "Seedance_2.0_mini_lite",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+] as const;
+
+export type XiaoyunquePreset = (typeof XIAOYUNQUE_PRESETS)[number];
+
+export function autodlApiProfile(
+  id: string,
+  preset: AutodlPreset,
+  providerId = "",
+  baseUrl = "https://autodl.art",
+): ApiProfile {
+  const origin = baseUrl.trim().replace(/\/+$/, "") || "https://autodl.art";
   return {
-    ...emptyApiProfile(id, preset.label, "autodl"),
-    submitUrl: `https://autodl.art/api/v1/comfyui/comfyui_workflow/${preset.id}`,
-    queryUrl:
-      "https://autodl.art/api/v1/comfyui/comfyui_workflow/result/{task_id}",
+    ...emptyApiProfile(id, preset.label, "autodl", ["h3"], providerId, origin),
+    submitUrl: `${origin}/api/v1/comfyui/comfyui_workflow/${preset.id}`,
+    queryUrl: `${origin}/api/v1/comfyui/comfyui_workflow/result/{task_id}`,
     resolutions: formatResolutionsJson(preset.resolutions),
     defaultSeed: preset.defaultSeed,
   };
@@ -353,20 +563,60 @@ export function autodlApiProfile(id: string, preset: AutodlPreset): ApiProfile {
 export function qianwenApiProfile(
   id: string,
   preset: QianwenPreset,
+  providerId = "",
+  baseUrl = "https://maas.qianwenaiapi.com/api/v1",
 ): ApiProfile {
+  const root =
+    baseUrl.trim().replace(/\/+$/, "") ||
+    "https://maas.qianwenaiapi.com/api/v1";
   return {
-    ...emptyApiProfile(id, preset.label, "qianwen"),
-    submitUrl: preset.submitUrl,
-    queryUrl: preset.queryUrl,
+    ...emptyApiProfile(
+      id,
+      preset.label,
+      "qianwen",
+      [...preset.modelFamilies],
+      providerId,
+      root,
+    ),
+    submitUrl: `${root}/services/aigc/video-generation/video-synthesis`,
+    queryUrl: `${root}/tasks/{task_id}`,
     resolutions: formatResolutionsJson(preset.resolutions),
     model: preset.model,
     audio: true,
     watermark: false,
+    promptExtend: preset.promptExtend,
+  };
+}
+
+export function xiaoyunqueApiProfile(
+  id: string,
+  preset: XiaoyunquePreset,
+  providerId = "",
+  baseUrl = "https://xyq.jianying.com",
+): ApiProfile {
+  const origin =
+    baseUrl.trim().replace(/\/+$/, "") || "https://xyq.jianying.com";
+  return {
+    ...emptyApiProfile(
+      id,
+      preset.label,
+      "xiaoyunque",
+      [...preset.modelFamilies],
+      providerId,
+      origin,
+    ),
+    submitUrl: `${origin}/api/biz/v1/skill/submit_run`,
+    queryUrl: `${origin}/api/biz/v1/agent/query_generate_video_result`,
+    uploadUrl: `${origin}/api/biz/v1/skill/upload_file`,
+    resolutions: formatResolutionsJson(preset.resolutions),
+    model: preset.model,
   };
 }
 
 export interface VideoApiOptions {
   platformType: ApiPlatformType;
+  promptDialect: ProjectVideoModel;
+  model: string;
   resolutions: string[];
   defaultResolution: string;
   defaultSeed: string;
@@ -376,10 +626,14 @@ export interface VideoApiOptions {
   maxDuration: number;
   supportsSeed: boolean;
   supportsAutoDuration: boolean;
+  supportsFirstFrameMode: boolean;
+  requiresImage: boolean;
 }
 
 export const FALLBACK_VIDEO_OPTIONS: VideoApiOptions = {
   platformType: "autodl",
+  promptDialect: "h3",
+  model: "",
   resolutions: [...AUTODL_RESOLUTION_PRESETS[0].resolutions],
   defaultResolution: "480p横",
   defaultSeed: AUTODL_RESOLUTION_PRESETS[0].defaultSeed,
@@ -389,10 +643,14 @@ export const FALLBACK_VIDEO_OPTIONS: VideoApiOptions = {
   maxDuration: 15,
   supportsSeed: true,
   supportsAutoDuration: false,
+  supportsFirstFrameMode: false,
+  requiresImage: true,
 };
 
 export const FALLBACK_QIANWEN_OPTIONS: VideoApiOptions = {
   platformType: "qianwen",
+  promptDialect: "wan",
+  model: "happywan",
   resolutions: [...HAPPYWAN_DEFAULT_RESOLUTIONS],
   defaultResolution: "720P横(16:9)",
   defaultSeed: "",
@@ -402,14 +660,55 @@ export const FALLBACK_QIANWEN_OPTIONS: VideoApiOptions = {
   maxDuration: 45,
   supportsSeed: false,
   supportsAutoDuration: true,
+  supportsFirstFrameMode: true,
+  requiresImage: false,
+};
+
+export const FALLBACK_XIAOYUNQUE_OPTIONS: VideoApiOptions = {
+  platformType: "xiaoyunque",
+  promptDialect: "seedance",
+  model: "Seedance_2.5",
+  resolutions: [...XIAOYUNQUE_DEFAULT_RESOLUTIONS],
+  defaultResolution: "720p横(16:9)",
+  defaultSeed: "",
+  maxImages: 30,
+  maxAudios: 10,
+  minDuration: 2,
+  maxDuration: 30,
+  supportsSeed: false,
+  supportsAutoDuration: false,
+  supportsFirstFrameMode: true,
+  requiresImage: false,
 };
 
 export function fallbackVideoOptionsForPlatform(
   platform: ApiPlatformType,
+  promptDialect?: ProjectVideoModel,
 ): VideoApiOptions {
-  return platform === "qianwen"
-    ? FALLBACK_QIANWEN_OPTIONS
-    : FALLBACK_VIDEO_OPTIONS;
+  if (platform === "qianwen") {
+    return {
+      ...FALLBACK_QIANWEN_OPTIONS,
+      promptDialect: promptDialect ?? "wan",
+    };
+  }
+  if (platform === "xiaoyunque") {
+    return {
+      ...FALLBACK_XIAOYUNQUE_OPTIONS,
+      promptDialect: promptDialect ?? "seedance",
+    };
+  }
+  return {
+    ...FALLBACK_VIDEO_OPTIONS,
+    promptDialect: promptDialect ?? "h3",
+  };
+}
+
+export function fallbackVideoOptionsForModel(
+  modelFamily: ProjectVideoModel,
+): VideoApiOptions {
+  if (modelFamily === "wan") return FALLBACK_QIANWEN_OPTIONS;
+  if (modelFamily === "seedance") return FALLBACK_XIAOYUNQUE_OPTIONS;
+  return FALLBACK_VIDEO_OPTIONS;
 }
 
 export function detectAutodlPreset(
@@ -445,23 +744,86 @@ export function fillEmptyAutodlPreset(profile: ApiProfile): ApiProfile {
   return preset ? { ...profile, ...preset } : profile;
 }
 
+export function emptyPlatformAccount(
+  id: string,
+  platform: ApiPlatformType = "autodl",
+  billingMode?: string,
+): PlatformAccount {
+  const preset =
+    PLATFORM_ENDPOINT_PRESETS[platform].find(
+      (item) => item.billingMode === billingMode,
+    ) ?? PLATFORM_ENDPOINT_PRESETS[platform][0];
+  const baseName =
+    API_PLATFORM_TYPES.find((item) => item.id === platform)?.label ?? platform;
+  return {
+    id,
+    name:
+      platform === "qianwen" && preset.billingMode === "token_plan"
+        ? "千问 Token Plan"
+        : platform === "qianwen"
+          ? "千问按量付费"
+          : baseName,
+    platform,
+    billingMode: preset.billingMode,
+    baseUrl: preset.baseUrl,
+    hasAuthorization: false,
+  };
+}
+
 export function emptyApiProfile(
   id: string,
   name: string,
   type: ApiPlatformType = "autodl",
+  modelFamilies?: ProjectVideoModel[],
+  providerId = "",
+  baseUrl = "",
 ): Omit<ApiProfile, "hasAuthorization"> & { hasAuthorization: false } {
+  const root =
+    baseUrl.trim().replace(/\/+$/, "") ||
+    PLATFORM_ENDPOINT_PRESETS[type][0].baseUrl;
   if (type === "qianwen") {
     return {
       id,
       name,
       type: "qianwen",
-      submitUrl: "",
-      queryUrl: "",
+      providerId,
+      modelFamilies: modelFamilies?.length ? [...modelFamilies] : ["wan"],
+      submitUrl: `${root}/services/aigc/video-generation/video-synthesis`,
+      queryUrl: `${root}/tasks/{task_id}`,
+      uploadUrl: "",
       resolutions: formatResolutionsJson(HAPPYWAN_DEFAULT_RESOLUTIONS),
       defaultSeed: "",
       model: "happywan",
       audio: true,
       watermark: false,
+      promptExtend: false,
+      hasAuthorization: false,
+    };
+  }
+  if (type === "xiaoyunque") {
+    const model =
+      modelFamilies?.[0] === "h3"
+        ? "MiniMax-H3"
+        : modelFamilies?.[0] === "wan"
+          ? "wan3.0"
+          : "Seedance_2.5";
+    return {
+      id,
+      name,
+      type: "xiaoyunque",
+      providerId,
+      modelFamilies: modelFamilies?.length
+        ? [...modelFamilies]
+        : inferDefaultFamiliesForProfile("xiaoyunque", model),
+      submitUrl: `${root}/api/biz/v1/skill/submit_run`,
+      queryUrl: `${root}/api/biz/v1/agent/query_generate_video_result`,
+      uploadUrl: `${root}/api/biz/v1/skill/upload_file`,
+      resolutions: formatResolutionsJson(XIAOYUNQUE_DEFAULT_RESOLUTIONS),
+      defaultSeed: "",
+      model,
+      audio: true,
+      watermark: false,
+      promptExtend: false,
       hasAuthorization: false,
     };
   }
@@ -469,32 +831,49 @@ export function emptyApiProfile(
     id,
     name,
     type: "autodl",
+    providerId,
+    modelFamilies: modelFamilies?.length ? [...modelFamilies] : ["h3"],
     submitUrl: "",
-    queryUrl: "",
+    queryUrl: `${root}/api/v1/comfyui/comfyui_workflow/result/{task_id}`,
+    uploadUrl: "",
     resolutions: "",
     defaultSeed: "",
     model: "",
     audio: true,
     watermark: false,
+    promptExtend: false,
     hasAuthorization: false,
   };
 }
 
-export function profilesForPlatform(
-  settings: GenerationSettings,
-  platform: ApiPlatformType,
+export function routeSupportsModel(
+  profile: Pick<ApiProfile, "modelFamilies" | "type" | "model">,
+  modelFamily: ProjectVideoModel,
+): boolean {
+  const families = profile.modelFamilies?.length
+    ? profile.modelFamilies
+    : inferDefaultFamiliesForProfile(profile.type || "autodl", profile.model);
+  return families.some((family) => family.toLowerCase() === modelFamily);
+}
+
+export function routesForModel(
+  settings: Pick<GenerationSettings, "profiles">,
+  modelFamily: ProjectVideoModel,
 ): ApiProfile[] {
-  return settings.profiles.filter(
-    (profile) => (profile.type || "autodl") === platform,
+  return settings.profiles.filter((profile) =>
+    routeSupportsModel(profile, modelFamily),
   );
 }
 
-export function activeProfileIdForPlatform(
-  settings: GenerationSettings,
-  platform: ApiPlatformType,
+export function activeRouteIdForModel(
+  settings: Pick<
+    GenerationSettings,
+    "profiles" | "activeProfileId" | "activeProfileIds"
+  >,
+  modelFamily: ProjectVideoModel,
 ): string {
-  const matching = profilesForPlatform(settings, platform);
-  const mapped = settings.activeProfileIds?.[platform];
+  const matching = routesForModel(settings, modelFamily);
+  const mapped = settings.activeProfileIds?.[modelFamily];
   if (mapped && matching.some((profile) => profile.id === mapped)) {
     return mapped;
   }
@@ -504,33 +883,90 @@ export function activeProfileIdForPlatform(
   return matching[0]?.id ?? "";
 }
 
+export function isRouteReady(profile: ApiProfile): boolean {
+  if (
+    !profile.hasAuthorization ||
+    !profile.submitUrl.trim() ||
+    !profile.queryUrl.trim() ||
+    tryParseResolutionsJson(profile.resolutions).length === 0
+  ) {
+    return false;
+  }
+  if (profile.type === "qianwen") {
+    return Boolean(profile.model?.trim());
+  }
+  if (profile.type === "xiaoyunque") {
+    return Boolean(profile.model?.trim() && profile.uploadUrl?.trim());
+  }
+  return true;
+}
+
 export function optionsFromProfile(
   profile: ApiProfile | undefined,
-  fallbackPlatform: ApiPlatformType = "autodl",
+  promptDialect: ProjectVideoModel = "h3",
 ): VideoApiOptions {
-  if (!profile) return fallbackVideoOptionsForPlatform(fallbackPlatform);
+  if (!profile) return fallbackVideoOptionsForModel(promptDialect);
   const platformType: ApiPlatformType =
-    profile.type === "qianwen" ? "qianwen" : "autodl";
+    profile.type === "qianwen"
+      ? "qianwen"
+      : profile.type === "xiaoyunque"
+        ? "xiaoyunque"
+        : "autodl";
   const resolutions = tryParseResolutionsJson(profile.resolutions);
+  const model = (profile.model ?? "").trim();
+  const lowerModel = model.toLowerCase();
+
   if (platformType === "qianwen") {
+    const isWan30 = lowerModel.startsWith("wan3.0");
     return {
       platformType: "qianwen",
+      promptDialect,
+      model,
       resolutions,
       defaultResolution:
         resolutions.find((item) => item === "720P横(16:9)") ??
         resolutions[0] ??
         FALLBACK_QIANWEN_OPTIONS.defaultResolution,
       defaultSeed: "",
-      maxImages: 50,
-      maxAudios: 10,
+      maxImages: isWan30 ? 10 : 50,
+      maxAudios: isWan30 ? 5 : 10,
       minDuration: 2,
-      maxDuration: 45,
+      maxDuration: isWan30 ? 30 : 45,
       supportsSeed: false,
       supportsAutoDuration: true,
+      supportsFirstFrameMode: true,
+      requiresImage: false,
     };
   }
+
+  if (platformType === "xiaoyunque") {
+    const isSeedance25 = lowerModel === "seedance_2.5";
+    const isWan30 = lowerModel.startsWith("wan3.0");
+    return {
+      platformType: "xiaoyunque",
+      promptDialect,
+      model,
+      resolutions,
+      defaultResolution:
+        resolutions.find((item) => item === "720p横(16:9)") ??
+        resolutions[0] ??
+        FALLBACK_XIAOYUNQUE_OPTIONS.defaultResolution,
+      defaultSeed: "",
+      maxImages: isSeedance25 ? 30 : 9,
+      maxAudios: isSeedance25 ? 10 : 3,
+      minDuration: 2,
+      maxDuration: isSeedance25 || isWan30 ? 30 : 15,
+      supportsSeed: false,
+      supportsAutoDuration: false,
+      supportsFirstFrameMode: true,
+      requiresImage: false,
+    };
+  }
+
   return {
     platformType: "autodl",
+    promptDialect,
+    model: "",
     resolutions,
     defaultResolution:
       resolutions[0] ?? FALLBACK_VIDEO_OPTIONS.defaultResolution,
@@ -541,19 +977,41 @@ export function optionsFromProfile(
     maxDuration: 15,
     supportsSeed: true,
     supportsAutoDuration: false,
+    supportsFirstFrameMode: false,
+    requiresImage: true,
   };
 }
 
-/** 兼容旧配置：AutoDL 仅有 baseUrl 时迁移为 submit/query；保留千问 HappyWan 字段 */
+/** 兼容旧配置：将 v1 profile 补全为 v2 字段并清理字段格式 */
 export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
   const id = String(raw.id ?? "");
   const name = String(raw.name ?? "");
   const rawType = String(raw.type ?? "autodl").trim().toLowerCase();
-  const type: ApiPlatformType = rawType === "qianwen" ? "qianwen" : "autodl";
+  const type: ApiPlatformType =
+    rawType === "qianwen"
+      ? "qianwen"
+      : rawType === "xiaoyunque"
+        ? "xiaoyunque"
+        : "autodl";
+  const providerId = String(raw.providerId ?? "").trim();
+  const rawFamilies = Array.isArray(raw.modelFamilies)
+    ? (raw.modelFamilies as unknown[])
+        .map((item) => String(item).trim().toLowerCase())
+        .filter(
+          (item): item is ProjectVideoModel =>
+            item === "h3" || item === "wan" || item === "seedance",
+        )
+    : [];
   const submitUrl = String(raw.submitUrl ?? raw.baseUrl ?? "").trim();
   let queryUrl = String(raw.queryUrl ?? "").trim();
+  const uploadUrl = String(raw.uploadUrl ?? "").trim();
   let resolutions = String(raw.resolutions ?? "");
   let defaultSeed = String(raw.defaultSeed ?? "");
+  const model = String(raw.model ?? "").trim();
+  const modelFamilies = rawFamilies.length
+    ? [...new Set(rawFamilies)]
+    : inferDefaultFamiliesForProfile(type, model);
+
   if (type === "autodl") {
     if (!queryUrl && submitUrl) {
       try {
@@ -574,13 +1032,36 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
       id,
       name,
       type: "autodl",
+      providerId,
+      modelFamilies,
       submitUrl,
       queryUrl,
+      uploadUrl: "",
       resolutions,
       defaultSeed,
       model: "",
       audio: true,
       watermark: false,
+      promptExtend: false,
+      hasAuthorization: Boolean(raw.hasAuthorization),
+    };
+  }
+  if (type === "xiaoyunque") {
+    return {
+      id,
+      name,
+      type: "xiaoyunque",
+      providerId,
+      modelFamilies,
+      submitUrl,
+      queryUrl,
+      uploadUrl,
+      resolutions,
+      defaultSeed: "",
+      model: model || "Seedance_2.5",
+      audio: true,
+      watermark: false,
+      promptExtend: false,
       hasAuthorization: Boolean(raw.hasAuthorization),
     };
   }
@@ -588,39 +1069,76 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
     id,
     name,
     type: "qianwen",
+    providerId,
+    modelFamilies,
     submitUrl,
     queryUrl,
+    uploadUrl: "",
     resolutions,
     defaultSeed: "",
-    model: String(raw.model ?? "").trim() || "happywan",
+    model: model || "happywan",
     audio: raw.audio === undefined ? true : Boolean(raw.audio),
     watermark: Boolean(raw.watermark),
+    promptExtend: Boolean(raw.promptExtend),
+    hasAuthorization: Boolean(raw.hasAuthorization),
+  };
+}
+
+export function migratePlatformAccount(
+  raw: Record<string, unknown>,
+): PlatformAccount {
+  const rawPlatform = String(raw.platform ?? "autodl").trim().toLowerCase();
+  const platform: ApiPlatformType =
+    rawPlatform === "qianwen"
+      ? "qianwen"
+      : rawPlatform === "xiaoyunque"
+        ? "xiaoyunque"
+        : "autodl";
+  return {
+    id: String(raw.id ?? ""),
+    name: String(raw.name ?? ""),
+    platform,
+    billingMode: String(raw.billingMode ?? "").trim().toLowerCase(),
+    baseUrl:
+      String(raw.baseUrl ?? "").trim().replace(/\/+$/, "") ||
+      PLATFORM_ENDPOINT_PRESETS[platform][0].baseUrl,
     hasAuthorization: Boolean(raw.hasAuthorization),
   };
 }
 
 export function migrateGenerationSettings(raw: unknown): GenerationSettings {
   const data = (raw ?? {}) as {
+    schemaVersion?: number;
+    providers?: Record<string, unknown>[];
     profiles?: Record<string, unknown>[];
     activeProfileId?: string;
     activeProfileIds?: Record<string, string>;
     defaultResolution?: string;
   };
+  const providers = (data.providers ?? []).map(migratePlatformAccount);
   const profiles = (data.profiles ?? []).map(migrateApiProfile);
   const activeProfileIds: Record<string, string> = {};
   if (data.activeProfileIds && typeof data.activeProfileIds === "object") {
-    for (const [platform, id] of Object.entries(data.activeProfileIds)) {
-      if (typeof id === "string" && id.trim()) {
-        activeProfileIds[platform.toLowerCase()] = id.trim();
+    for (const [rawKey, id] of Object.entries(data.activeProfileIds)) {
+      if (typeof id !== "string" || !id.trim()) continue;
+      const lower = rawKey.toLowerCase();
+      const mapped =
+        lower === "autodl" ? "h3" : lower === "qianwen" ? "wan" : lower;
+      if (mapped === "h3" || mapped === "wan" || mapped === "seedance") {
+        activeProfileIds[mapped] = id.trim();
       }
     }
   }
   const active = profiles.find((p) => p.id === data.activeProfileId);
-  if (active && !activeProfileIds[active.type]) {
-    activeProfileIds[active.type] = active.id;
+  if (active) {
+    for (const family of active.modelFamilies) {
+      if (!activeProfileIds[family]) activeProfileIds[family] = active.id;
+    }
   }
   const options = optionsFromProfile(active);
   return {
+    schemaVersion: data.schemaVersion ?? 2,
+    providers,
     profiles,
     activeProfileId: data.activeProfileId ?? "",
     activeProfileIds,

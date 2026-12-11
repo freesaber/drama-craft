@@ -33,14 +33,13 @@ import type {
 } from "./types";
 import {
   PROJECT_VIDEO_MODELS,
-  activeProfileIdForPlatform,
+  activeRouteIdForModel,
   migrateGenerationSettings,
   normalizeProjectVideoModel,
   optionsFromProfile,
-  platformForProjectModel,
-  profilesForPlatform,
   projectModelBadge,
   projectModelLabel,
+  routesForModel,
 } from "./videoWorkflows";
 
 const projectListIcons = {
@@ -114,6 +113,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [generationSettings, setGenerationSettings] =
     useState<GenerationSettings>({
+      schemaVersion: 2,
+      providers: [],
       profiles: [],
       activeProfileId: "",
       defaultResolution: "480p横(864*480)",
@@ -156,21 +157,20 @@ export default function App() {
   const projectModel = normalizeProjectVideoModel(
     project?.metadata.videoModel,
   );
-  const projectPlatform = platformForProjectModel(projectModel);
   const projectVideoProfiles = useMemo(
-    () => profilesForPlatform(generationSettings, projectPlatform),
-    [generationSettings, projectPlatform],
+    () => routesForModel(generationSettings, projectModel),
+    [generationSettings, projectModel],
   );
   const projectActiveVideoProfileId = useMemo(
-    () => activeProfileIdForPlatform(generationSettings, projectPlatform),
-    [generationSettings, projectPlatform],
+    () => activeRouteIdForModel(generationSettings, projectModel),
+    [generationSettings, projectModel],
   );
   const activeVideoOptions = useMemo(() => {
     const profile = projectVideoProfiles.find(
       (item) => item.id === projectActiveVideoProfileId,
     );
-    return optionsFromProfile(profile, projectPlatform);
-  }, [projectVideoProfiles, projectActiveVideoProfileId, projectPlatform]);
+    return optionsFromProfile(profile, projectModel);
+  }, [projectVideoProfiles, projectActiveVideoProfileId, projectModel]);
   const filteredProjects = useMemo(
     () => filterAndSortProjects(recent, projectSearch),
     [recent, projectSearch],
@@ -1391,6 +1391,7 @@ export default function App() {
                     active={activeShot}
                     select={setActiveShot}
                     defaultVideoApiProfileId={projectActiveVideoProfileId}
+                    videoProviders={generationSettings.providers}
                     videoApiProfiles={projectVideoProfiles}
                     videoWorkflow={activeVideoOptions}
                     configureGeneration={configureGeneration}

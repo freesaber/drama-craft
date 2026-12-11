@@ -6,6 +6,7 @@ pub mod generation;
 pub mod naming;
 pub mod settings;
 pub mod storage;
+pub mod xiaoyunque;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -52,6 +53,8 @@ struct Preferences {
     generation_configuration: settings::Configuration,
     #[serde(default)]
     generation_authorizations: HashMap<String, String>,
+    #[serde(default)]
+    provider_authorizations: HashMap<String, String>,
     #[serde(default)]
     audio_configuration: audio::Configuration,
     #[serde(default)]
@@ -659,13 +662,35 @@ mod tests {
 
     #[test]
     fn explicit_video_api_uses_its_own_settings_without_changing_the_default() {
+        let provider_a = settings::PlatformAccount {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            name: "AutoDL A".into(),
+            platform: "autodl".into(),
+            base_url: "https://example.test".into(),
+            ..Default::default()
+        };
+        let provider_b = settings::PlatformAccount {
+            id: "22222222-2222-4222-8222-222222222222".into(),
+            name: "AutoDL B".into(),
+            platform: "autodl".into(),
+            base_url: "https://example.test".into(),
+            ..Default::default()
+        };
         let default_profile = settings::ApiProfile {
             id: "default".into(),
+            name: "默认".into(),
+            platform_type: "autodl".into(),
+            provider_id: provider_a.id.clone(),
+            model_families: vec!["h3".into()],
             submit_url: "https://example.test/default".into(),
             ..Default::default()
         };
         let alternate = settings::ApiProfile {
             id: "alternate".into(),
+            name: "备用".into(),
+            platform_type: "autodl".into(),
+            provider_id: provider_b.id.clone(),
+            model_families: vec!["h3".into()],
             submit_url: "https://example.test/alternate".into(),
             query_url: "https://example.test/alternate/result/{task_id}".into(),
             resolutions: r#"["768p横(1376*768)"]"#.into(),
@@ -673,42 +698,85 @@ mod tests {
         };
         let prefs = Preferences {
             generation_configuration: settings::Configuration {
+                schema_version: 2,
+                providers: vec![provider_a.clone(), provider_b.clone()],
                 active_profile_id: default_profile.id.clone(),
                 profiles: vec![default_profile.clone(), alternate.clone()],
                 ..Default::default()
             },
-            generation_authorizations: HashMap::from([
-                (default_profile.id.clone(), "Token default".into()),
-                (alternate.id.clone(), "Token alternate".into()),
+            provider_authorizations: HashMap::from([
+                (provider_a.id.clone(), "Token default".into()),
+                (provider_b.id.clone(), "Token alternate".into()),
             ]),
             ..Default::default()
         };
         let selected =
-            generation_settings_from_preferences(&prefs, Some("alternate"), Some("autodl"))
-                .unwrap();
+            generation_settings_from_preferences(&prefs, Some("alternate"), Some("h3")).unwrap();
         assert_eq!(selected.profile_id, alternate.id);
+        assert_eq!(selected.provider_id, provider_b.id);
         assert_eq!(selected.submit_url, alternate.submit_url);
         assert_eq!(selected.query_url, alternate.query_url);
         assert_eq!(selected.resolutions, vec!["768p横(1376*768)"]);
         assert_eq!(selected.authorization, "Token alternate");
         assert!(generation_settings_from_preferences(&prefs, Some("missing"), None).is_err());
         let default_settings =
-            generation_settings_from_preferences(&prefs, None, Some("autodl")).unwrap();
+            generation_settings_from_preferences(&prefs, None, Some("h3")).unwrap();
         assert_eq!(default_settings.profile_id, default_profile.id);
         assert_eq!(default_settings.authorization, "Token default");
     }
 
     #[test]
-    fn enforces_project_platform_and_keeps_per_platform_defaults() {
+    fn enforces_model_family_compatibility_and_allows_cross_platform_routes() {
+        let autodl_provider = settings::PlatformAccount {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            name: "AutoDL".into(),
+            platform: "autodl".into(),
+            base_url: "https://example.test".into(),
+            ..Default::default()
+        };
+        let qianwen_provider = settings::PlatformAccount {
+            id: "22222222-2222-4222-8222-222222222222".into(),
+            name: "千问按量".into(),
+            platform: "qianwen".into(),
+            base_url: "https://maas.qianwenaiapi.com/api/v1".into(),
+            ..Default::default()
+        };
+        let xyq_provider = settings::PlatformAccount {
+            id: "33333333-3333-4333-8333-333333333333".into(),
+            name: "小云雀".into(),
+            platform: "xiaoyunque".into(),
+            base_url: "https://xyq.jianying.com".into(),
+            ..Default::default()
+        };
         let autodl = settings::ApiProfile {
             id: "autodl-1".into(),
+            name: "AutoDL H3".into(),
             platform_type: "autodl".into(),
+            provider_id: autodl_provider.id.clone(),
+            model_families: vec!["h3".into()],
             submit_url: "https://example.test/autodl".into(),
+            ..Default::default()
+        };
+        let xyq_h3 = settings::ApiProfile {
+            id: "xyq-h3".into(),
+            name: "小云雀 H3".into(),
+            platform_type: "xiaoyunque".into(),
+            provider_id: xyq_provider.id.clone(),
+            model_families: vec!["h3".into()],
+            submit_url: "https://xyq.jianying.com/api/biz/v1/skill/submit_run".into(),
+            query_url: "https://xyq.jianying.com/api/biz/v1/agent/query_generate_video_result"
+                .into(),
+            upload_url: "https://xyq.jianying.com/api/biz/v1/skill/upload_file".into(),
+            resolutions: r#"["720p横(16:9)"]"#.into(),
+            model: "MiniMax-H3".into(),
             ..Default::default()
         };
         let qianwen = settings::ApiProfile {
             id: "qianwen-1".into(),
+            name: "千问 HappyWan".into(),
             platform_type: "qianwen".into(),
+            provider_id: qianwen_provider.id.clone(),
+            model_families: vec!["wan".into()],
             submit_url: "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis".into(),
             query_url: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}".into(),
             resolutions: r#"["720P横(16:9)"]"#.into(),
@@ -717,49 +785,104 @@ mod tests {
             watermark: false,
             ..Default::default()
         };
+        let xyq_seedance = settings::ApiProfile {
+            id: "xyq-seedance".into(),
+            name: "小云雀 Seedance".into(),
+            platform_type: "xiaoyunque".into(),
+            provider_id: xyq_provider.id.clone(),
+            model_families: vec!["seedance".into()],
+            submit_url: "https://xyq.jianying.com/api/biz/v1/skill/submit_run".into(),
+            query_url: "https://xyq.jianying.com/api/biz/v1/agent/query_generate_video_result"
+                .into(),
+            upload_url: "https://xyq.jianying.com/api/biz/v1/skill/upload_file".into(),
+            resolutions: r#"["720p横(16:9)"]"#.into(),
+            model: "Seedance_2.5".into(),
+            ..Default::default()
+        };
         let prefs = Preferences {
             generation_configuration: settings::Configuration {
+                schema_version: 2,
+                providers: vec![autodl_provider, qianwen_provider, xyq_provider.clone()],
                 active_profile_id: autodl.id.clone(),
                 active_profile_ids: HashMap::from([
-                    ("autodl".into(), autodl.id.clone()),
-                    ("qianwen".into(), qianwen.id.clone()),
+                    ("h3".into(), autodl.id.clone()),
+                    ("wan".into(), qianwen.id.clone()),
+                    ("seedance".into(), xyq_seedance.id.clone()),
                 ]),
-                profiles: vec![autodl.clone(), qianwen.clone()],
+                profiles: vec![
+                    autodl.clone(),
+                    xyq_h3.clone(),
+                    qianwen.clone(),
+                    xyq_seedance.clone(),
+                ],
                 ..Default::default()
             },
-            generation_authorizations: HashMap::from([
-                (autodl.id.clone(), "Token a".into()),
-                (qianwen.id.clone(), "sk-ws-q".into()),
+            provider_authorizations: HashMap::from([
+                (
+                    "11111111-1111-4111-8111-111111111111".into(),
+                    "Token a".into(),
+                ),
+                (
+                    "22222222-2222-4222-8222-222222222222".into(),
+                    "sk-ws-q".into(),
+                ),
+                (xyq_provider.id.clone(), "ak-shared-xyq".into()),
             ]),
             ..Default::default()
         };
-        let q_default =
-            generation_settings_from_preferences(&prefs, None, Some("qianwen")).unwrap();
-        assert_eq!(q_default.profile_id, qianwen.id);
-        assert_eq!(q_default.platform_type, "qianwen");
-        assert_eq!(q_default.model, "happywan-prime");
-        assert_eq!(q_default.authorization, "sk-ws-q");
 
-        // Cross-platform submission is rejected
+        // Wan project defaults to HappyWan
+        let wan_default = generation_settings_from_preferences(&prefs, None, Some("wan")).unwrap();
+        assert_eq!(wan_default.profile_id, qianwen.id);
+        assert_eq!(wan_default.platform_type, "qianwen");
+        assert_eq!(wan_default.model, "happywan-prime");
+        assert_eq!(wan_default.authorization, "sk-ws-q");
+
+        // H3 project can pick EITHER AutoDL H3 OR Xiaoyunque MiniMax-H3, sharing xyq token
+        let h3_xyq =
+            generation_settings_from_preferences(&prefs, Some("xyq-h3"), Some("h3")).unwrap();
+        assert_eq!(h3_xyq.platform_type, "xiaoyunque");
+        assert_eq!(h3_xyq.model, "MiniMax-H3");
+        assert_eq!(h3_xyq.authorization, "ak-shared-xyq");
+
+        // Seedance project picks Xiaoyunque Seedance using the exact same shared xyq token
+        let sd_default =
+            generation_settings_from_preferences(&prefs, None, Some("seedance")).unwrap();
+        assert_eq!(sd_default.profile_id, xyq_seedance.id);
+        assert_eq!(sd_default.authorization, "ak-shared-xyq");
+
+        // Incompatible model-family submission is rejected
         assert!(
-            generation_settings_from_preferences(&prefs, Some("autodl-1"), Some("qianwen"))
-                .is_err()
+            generation_settings_from_preferences(&prefs, Some("autodl-1"), Some("wan")).is_err()
         );
         assert!(
-            generation_settings_from_preferences(&prefs, Some("qianwen-1"), Some("autodl"))
-                .is_err()
+            generation_settings_from_preferences(&prefs, Some("qianwen-1"), Some("h3")).is_err()
         );
     }
 
     #[test]
-    fn batch_settings_require_the_saved_submit_url_and_use_its_credentials() {
+    fn batch_settings_require_the_saved_submit_url_and_use_shared_provider_credentials() {
+        let provider_id = "11111111-1111-4111-8111-111111111111".to_string();
+        let provider = settings::PlatformAccount {
+            id: provider_id.clone(),
+            name: "AutoDL".into(),
+            platform: "autodl".into(),
+            base_url: "https://example.test".into(),
+            ..Default::default()
+        };
         let original = settings::ApiProfile {
             id: "original".into(),
+            name: "旧路由".into(),
+            provider_id: provider_id.clone(),
+            model_families: vec!["h3".into()],
             submit_url: "https://example.test/original".into(),
             ..Default::default()
         };
         let replacement = settings::ApiProfile {
             id: "original".into(),
+            name: "改地址".into(),
+            provider_id: provider_id.clone(),
+            model_families: vec!["h3".into()],
             submit_url: "https://example.test/replacement".into(),
             ..Default::default()
         };
@@ -767,14 +890,11 @@ mod tests {
             id: "restored".into(),
             ..original.clone()
         };
-        let prefs = Preferences {
-            generation_authorizations: HashMap::from([(
-                restored.id.clone(),
-                "Token synthetic".into(),
-            )]),
-            ..Default::default()
-        };
+        let prefs = Preferences::default();
+        let tokens = HashMap::from([(provider_id.clone(), "Token synthetic".into())]);
         let mut config = settings::Configuration {
+            schema_version: 2,
+            providers: vec![provider],
             active_profile_id: replacement.id.clone(),
             profiles: vec![replacement.clone()],
             ..Default::default()
@@ -783,30 +903,55 @@ mod tests {
             profile_id: original.id,
             submit_url: original.submit_url,
         };
-        assert!(
-            batch_generation_settings(&prefs, &config, Some(&binding), Some("autodl")).is_err()
-        );
+        assert!(batch_generation_settings(
+            &prefs,
+            &config,
+            &tokens,
+            Some(&binding),
+            None,
+            Some("h3")
+        )
+        .is_err());
         assert_eq!(
-            batch_generation_settings(&prefs, &config, None, Some("autodl"))
+            batch_generation_settings(&prefs, &config, &tokens, None, None, Some("h3"))
                 .unwrap()
                 .submit_url,
             replacement.submit_url
         );
         config.profiles.push(restored);
         let matched =
-            batch_generation_settings(&prefs, &config, Some(&binding), Some("autodl")).unwrap();
+            batch_generation_settings(&prefs, &config, &tokens, Some(&binding), None, Some("h3"))
+                .unwrap();
         assert_eq!(matched.profile_id, "restored");
         assert_eq!(matched.submit_url, binding.submit_url);
         assert_eq!(matched.authorization, "Token synthetic");
+
+        // Explicit batch route overrides default for new shots
+        let explicit =
+            batch_generation_settings(&prefs, &config, &tokens, None, Some("restored"), Some("h3"))
+                .unwrap();
+        assert_eq!(explicit.profile_id, "restored");
+        assert_eq!(explicit.authorization, "Token synthetic");
     }
 
     #[test]
-    fn token_is_kept_in_private_app_preferences_and_removed_with_profile() {
+    fn token_is_kept_in_private_provider_authorizations_and_removed_with_provider() {
+        let provider_id = "11111111-1111-4111-8111-111111111111".to_string();
         let config = settings::Configuration {
+            schema_version: 2,
+            providers: vec![settings::PlatformAccount {
+                id: provider_id.clone(),
+                name: "AutoDL".into(),
+                platform: "autodl".into(),
+                base_url: "https://example.test".into(),
+                ..Default::default()
+            }],
             profiles: vec![settings::ApiProfile {
                 id: "legacy".into(),
                 name: "默认 API".into(),
                 platform_type: "autodl".into(),
+                provider_id: provider_id.clone(),
+                model_families: vec!["h3".into()],
                 submit_url: "https://example.test/submit".into(),
                 query_url: "https://example.test/result/{task_id}".into(),
                 resolutions: r#"["480p横(864*480)"]"#.into(),
@@ -819,25 +964,30 @@ mod tests {
             default_resolution: "480p横(864*480)".into(),
         };
         let mut prefs = Preferences::default();
-        update_authorizations(
+        update_provider_authorizations(
             &mut prefs,
             &config,
-            HashMap::from([("legacy".into(), " Token local-test ".into())]),
+            HashMap::from([(provider_id.clone(), " Token local-test ".into())]),
         )
         .unwrap();
 
-        assert_eq!(authorization(&prefs, "legacy"), "Token local-test");
+        assert_eq!(
+            provider_authorization(&prefs, &provider_id),
+            "Token local-test"
+        );
         let public_json = serde_json::to_string(&public_preferences(&prefs)).unwrap();
         assert!(!public_json.contains("local-test"));
 
         let empty_config = settings::Configuration {
+            schema_version: 2,
+            providers: Vec::new(),
             profiles: Vec::new(),
             active_profile_id: String::new(),
             active_profile_ids: HashMap::new(),
             default_resolution: "480p横(864*480)".into(),
         };
-        update_authorizations(&mut prefs, &empty_config, HashMap::new()).unwrap();
-        assert_eq!(authorization(&prefs, "legacy"), "");
+        update_provider_authorizations(&mut prefs, &empty_config, HashMap::new()).unwrap();
+        assert_eq!(provider_authorization(&prefs, &provider_id), "");
     }
 }
 #[tauri::command]
@@ -850,9 +1000,9 @@ fn set_preview_visible(app: tauri::AppHandle, visible: bool) -> Result<()> {
         false,
     )
 }
-fn authorization(prefs: &Preferences, id: &str) -> String {
+fn provider_authorization(prefs: &Preferences, id: &str) -> String {
     prefs
-        .generation_authorizations
+        .provider_authorizations
         .get(id)
         .cloned()
         .unwrap_or_default()
@@ -943,86 +1093,88 @@ fn set_audio_settings(
     )?;
     Ok(config)
 }
-fn configuration_from_preferences(prefs: &Preferences) -> settings::Configuration {
-    let mut config = prefs.generation_configuration.clone();
-    if config.default_resolution.is_empty() {
-        config.default_resolution = "480p横".into();
+fn resolved_generation_config(
+    prefs: &Preferences,
+) -> (settings::Configuration, HashMap<String, String>) {
+    let mut base = prefs.generation_configuration.clone();
+    if base.default_resolution.is_empty() {
+        base.default_resolution = "480p横".into();
     }
-    if config.profiles.is_empty() && !prefs.generation_base_url.is_empty() {
-        config.active_profile_id = "legacy".into();
-        config.profiles.push(settings::ApiProfile {
+    if base.profiles.is_empty() && !prefs.generation_base_url.is_empty() {
+        base.active_profile_id = "legacy".into();
+        base.profiles.push(settings::ApiProfile {
             id: "legacy".into(),
             name: "默认 API".into(),
             platform_type: "autodl".into(),
+            model_families: vec!["h3".into()],
             submit_url: prefs.generation_base_url.clone(),
-            query_url: String::new(),
-            resolutions: String::new(),
-            default_seed: String::new(),
-            has_authorization: false,
             ..Default::default()
         });
     }
-    for profile in &mut config.profiles {
-        profile.has_authorization = !authorization(prefs, &profile.id).is_empty();
-    }
-    config
+    settings::migrate_v1(
+        &base,
+        &prefs.generation_authorizations,
+        &prefs.provider_authorizations,
+    )
 }
+
+fn configuration_from_preferences(prefs: &Preferences) -> settings::Configuration {
+    resolved_generation_config(prefs).0
+}
+
 fn configuration(app: &tauri::AppHandle) -> Result<settings::Configuration> {
     Ok(configuration_from_preferences(&read_prefs(app)?))
 }
-fn platform_label(platform: &str) -> &'static str {
-    match platform {
-        "qianwen" => "千问 HappyWan",
-        "autodl" => "AutoDL（H3）",
-        _ => "当前项目",
-    }
-}
-fn project_platform(root: &Path) -> Result<&'static str> {
+
+fn project_video_model(root: &Path) -> Result<String> {
     let (metadata, _) = storage::load_project(root)?;
-    settings::platform_for_project_model(&metadata.video_model)
+    settings::normalize_model_family(&metadata.video_model)
 }
+
 fn generation_settings(
     app: &tauri::AppHandle,
     profile_id: Option<&str>,
-    expected_platform: Option<&str>,
+    expected_model_family: Option<&str>,
 ) -> Result<generation::GenerationSettings> {
-    generation_settings_from_preferences(&read_prefs(app)?, profile_id, expected_platform)
+    generation_settings_from_preferences(&read_prefs(app)?, profile_id, expected_model_family)
 }
 
 fn generation_settings_from_preferences(
     prefs: &Preferences,
     profile_id: Option<&str>,
-    expected_platform: Option<&str>,
+    expected_model_family: Option<&str>,
 ) -> Result<generation::GenerationSettings> {
-    let config = configuration_from_preferences(prefs);
+    let (config, provider_tokens) = resolved_generation_config(prefs);
     let profile = if let Some(id) = profile_id {
         let found = config
             .profiles
             .iter()
             .find(|profile| profile.id == id)
             .ok_or_else(|| AppError::new("config", "请先在视频 API 设置中配置服务和密钥"))?;
-        if let Some(expected) = expected_platform {
-            if !found.platform_type.eq_ignore_ascii_case(expected) {
+        if let Some(expected) = expected_model_family {
+            if !found.supports_model(expected) {
                 return Err(AppError::new(
                     "config",
                     format!(
-                        "当前项目已固定使用 {} 接口，不能使用其他平台的 API 配置",
-                        platform_label(expected)
+                        "所选模型配置未关联当前项目的 {} 模型族",
+                        settings::model_family_label(expected)
                     ),
                 ));
             }
         }
         found
-    } else if let Some(expected) = expected_platform {
-        let id = config.active_profile_id_for(expected).ok_or_else(|| {
-            AppError::new(
-                "config",
-                format!(
-                    "请先在视频 API 设置中配置 {} 服务和密钥",
-                    platform_label(expected)
-                ),
-            )
-        })?;
+    } else if let Some(expected) = expected_model_family {
+        let id = config
+            .active_profile_id_for_model(expected)
+            .ok_or_else(|| {
+                AppError::new(
+                    "config",
+                    format!(
+                        "请先在视频 API 设置中为 {} 配置平台账号和模型路由",
+                        settings::model_family_label(expected)
+                    ),
+                )
+            })?;
         config
             .profiles
             .iter()
@@ -1031,8 +1183,8 @@ fn generation_settings_from_preferences(
                 AppError::new(
                     "config",
                     format!(
-                        "请先在视频 API 设置中配置 {} 服务和密钥",
-                        platform_label(expected)
+                        "请先在视频 API 设置中为 {} 配置平台账号和模型路由",
+                        settings::model_family_label(expected)
                     ),
                 )
             })?
@@ -1043,14 +1195,16 @@ fn generation_settings_from_preferences(
             .find(|profile| profile.id == config.active_profile_id)
             .ok_or_else(|| AppError::new("config", "请先在视频 API 设置中配置服务和密钥"))?
     };
-    Ok(generation_settings_for_profile(prefs, profile))
+    Ok(generation_settings_for_profile(&provider_tokens, profile))
 }
 
 fn batch_generation_settings(
-    prefs: &Preferences,
+    _prefs: &Preferences,
     config: &settings::Configuration,
+    provider_tokens: &HashMap<String, String>,
     binding: Option<&generation::ProviderBinding>,
-    expected_platform: Option<&str>,
+    explicit_profile_id: Option<&str>,
+    expected_model_family: Option<&str>,
 ) -> Result<generation::GenerationSettings> {
     let profile = if let Some(binding) = binding {
         let mut matching = config
@@ -1070,28 +1224,48 @@ fn batch_generation_settings(
                     ),
                 )
             })?;
-        if let Some(expected) = expected_platform {
-            if !found.platform_type.eq_ignore_ascii_case(expected) {
+        if let Some(expected) = expected_model_family {
+            if !found.supports_model(expected) {
                 return Err(AppError::new(
                     "config",
                     format!(
-                        "当前项目已固定使用 {} 接口，任务绑定的 API 配置与项目模型不匹配",
-                        platform_label(expected)
+                        "任务绑定的模型配置未关联当前项目的 {} 模型族",
+                        settings::model_family_label(expected)
                     ),
                 ));
             }
         }
         found
-    } else if let Some(expected) = expected_platform {
-        let id = config.active_profile_id_for(expected).ok_or_else(|| {
-            AppError::new(
-                "config",
-                format!(
-                    "请先在视频 API 设置中配置 {} 服务和密钥",
-                    platform_label(expected)
-                ),
-            )
-        })?;
+    } else if let Some(explicit_id) = explicit_profile_id.filter(|id| !id.trim().is_empty()) {
+        let found = config
+            .profiles
+            .iter()
+            .find(|profile| profile.id == explicit_id)
+            .ok_or_else(|| AppError::new("config", "所选批量模型配置不存在或已删除"))?;
+        if let Some(expected) = expected_model_family {
+            if !found.supports_model(expected) {
+                return Err(AppError::new(
+                    "config",
+                    format!(
+                        "所选模型配置未关联当前项目的 {} 模型族",
+                        settings::model_family_label(expected)
+                    ),
+                ));
+            }
+        }
+        found
+    } else if let Some(expected) = expected_model_family {
+        let id = config
+            .active_profile_id_for_model(expected)
+            .ok_or_else(|| {
+                AppError::new(
+                    "config",
+                    format!(
+                        "请先在视频 API 设置中为 {} 配置平台账号和模型路由",
+                        settings::model_family_label(expected)
+                    ),
+                )
+            })?;
         config
             .profiles
             .iter()
@@ -1100,8 +1274,8 @@ fn batch_generation_settings(
                 AppError::new(
                     "config",
                     format!(
-                        "请先在视频 API 设置中配置 {} 服务和密钥",
-                        platform_label(expected)
+                        "请先在视频 API 设置中为 {} 配置平台账号和模型路由",
+                        settings::model_family_label(expected)
                     ),
                 )
             })?
@@ -1112,11 +1286,11 @@ fn batch_generation_settings(
             .find(|profile| profile.id == config.active_profile_id)
             .ok_or_else(|| AppError::new("config", "请先在视频 API 设置中配置服务和密钥"))?
     };
-    Ok(generation_settings_for_profile(prefs, profile))
+    Ok(generation_settings_for_profile(provider_tokens, profile))
 }
 
 fn generation_settings_for_profile(
-    prefs: &Preferences,
+    provider_tokens: &HashMap<String, String>,
     profile: &settings::ApiProfile,
 ) -> generation::GenerationSettings {
     let resolutions: Vec<String> = serde_json::from_str(profile.resolutions.trim())
@@ -1133,14 +1307,20 @@ fn generation_settings_for_profile(
         .unwrap_or_default();
     generation::GenerationSettings {
         profile_id: profile.id.clone(),
+        provider_id: profile.provider_id.clone(),
         platform_type: profile.platform_type.clone(),
         submit_url: profile.submit_url.clone(),
         query_url: profile.query_url.clone(),
+        upload_url: profile.upload_url.clone(),
         resolutions,
         model: profile.model.clone(),
         audio: profile.audio,
         watermark: profile.watermark,
-        authorization: authorization(prefs, &profile.id),
+        prompt_extend: profile.prompt_extend,
+        authorization: provider_tokens
+            .get(&profile.provider_id)
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 #[tauri::command]
@@ -1149,44 +1329,69 @@ fn get_generation_settings(app: tauri::AppHandle) -> Result<settings::Configurat
 }
 
 #[tauri::command]
-fn get_generation_authorization(app: tauri::AppHandle, profile_id: String) -> Result<String> {
+fn get_generation_authorization(app: tauri::AppHandle, provider_id: String) -> Result<String> {
     let prefs = read_prefs(&app)?;
-    let config = configuration_from_preferences(&prefs);
+    let (config, provider_tokens) = resolved_generation_config(&prefs);
     if !config
-        .profiles
+        .providers
         .iter()
-        .any(|profile| profile.id == profile_id)
+        .any(|provider| provider.id == provider_id)
     {
-        return Err(AppError::new("config", "密钥没有对应的 API 配置"));
+        return Err(AppError::new("config", "密钥没有对应的平台账号"));
     }
-    Ok(authorization(&prefs, &profile_id))
+    Ok(provider_tokens
+        .get(&provider_id)
+        .cloned()
+        .unwrap_or_default())
 }
 
-fn update_authorizations(
+fn update_provider_authorizations(
     prefs: &mut Preferences,
     config: &settings::Configuration,
     authorizations: HashMap<String, String>,
 ) -> Result<()> {
     for (id, value) in &authorizations {
-        if !config.profiles.iter().any(|profile| &profile.id == id) {
-            return Err(AppError::new("config", "密钥没有对应的 API 配置"));
+        if !config.providers.iter().any(|provider| &provider.id == id) {
+            return Err(AppError::new("config", "密钥没有对应的平台账号"));
         }
         reqwest::header::HeaderValue::from_str(value.trim())
             .map_err(|_| AppError::new("config", "Authorization 内容无效"))?;
     }
     for (id, value) in authorizations {
         if value.trim().is_empty() {
-            prefs.generation_authorizations.remove(&id);
+            prefs.provider_authorizations.remove(&id);
         } else {
             prefs
-                .generation_authorizations
+                .provider_authorizations
                 .insert(id, value.trim().to_owned());
         }
     }
     prefs
-        .generation_authorizations
-        .retain(|id, _| config.profiles.iter().any(|profile| &profile.id == id));
+        .provider_authorizations
+        .retain(|id, _| config.providers.iter().any(|provider| &provider.id == id));
     Ok(())
+}
+
+#[tauri::command]
+async fn check_provider_balance(
+    app: tauri::AppHandle,
+    provider_id: String,
+) -> Result<xiaoyunque::ProviderBalance> {
+    let prefs = read_prefs(&app)?;
+    let (config, provider_tokens) = resolved_generation_config(&prefs);
+    let provider = config
+        .providers
+        .iter()
+        .find(|item| item.id == provider_id)
+        .ok_or_else(|| AppError::new("config", "未找到对应的平台账号"))?;
+    if !provider.platform.eq_ignore_ascii_case("xiaoyunque") {
+        return Err(AppError::new("config", "当前仅小云雀平台支持查询积分余额"));
+    }
+    let token = provider_tokens
+        .get(&provider_id)
+        .map(String::as_str)
+        .unwrap_or_default();
+    xiaoyunque::query_credit_balance(&provider.base_url, token).await
 }
 
 #[tauri::command]
@@ -1197,11 +1402,21 @@ fn set_generation_settings(
 ) -> Result<settings::Configuration> {
     let mut config = configuration.normalize()?;
     let mut prefs = read_prefs(&app)?;
-    update_authorizations(&mut prefs, &config, authorizations)?;
+    let (_, migrated_tokens) = resolved_generation_config(&prefs);
+    // Seed migrated provider tokens before applying incremental user edits.
+    for (id, token) in migrated_tokens {
+        prefs.provider_authorizations.entry(id).or_insert(token);
+    }
+    update_provider_authorizations(&mut prefs, &config, authorizations)?;
+    for provider in &mut config.providers {
+        provider.has_authorization = !provider_authorization(&prefs, &provider.id).is_empty();
+    }
     for profile in &mut config.profiles {
-        profile.has_authorization = !authorization(&prefs, &profile.id).is_empty();
+        profile.has_authorization =
+            !provider_authorization(&prefs, &profile.provider_id).is_empty();
     }
     prefs.generation_configuration = config.clone();
+    prefs.generation_authorizations.clear();
     prefs.generation_base_url.clear();
     storage::atomic_write(
         &prefs_path(&app)?,
@@ -1219,8 +1434,8 @@ async fn submit_generation(
     input: generation::GenerationInput,
 ) -> Result<generation::GenerationRecord> {
     let root = root_for(&state, &handle)?;
-    let expected = project_platform(&root)?;
-    let settings = generation_settings(&app, Some(&profile_id), Some(expected))?;
+    let expected_model = project_video_model(&root)?;
+    let settings = generation_settings(&app, Some(&profile_id), Some(&expected_model))?;
     generation::submit(&root, &settings, input).await
 }
 #[tauri::command]
@@ -1232,13 +1447,16 @@ async fn poll_generation(
 ) -> Result<generation::GenerationRecord> {
     let root = root_for(&state, &handle)?;
     let binding = generation::task_provider(&root, &task_id)?;
-    let expected = if binding.is_none() {
-        Some(project_platform(&root)?)
+    let expected_model = if binding.is_none() {
+        Some(project_video_model(&root)?)
     } else {
         None
     };
-    let settings =
-        generation_settings(&app, binding.as_ref().map(|(id, _)| id.as_str()), expected)?;
+    let settings = generation_settings(
+        &app,
+        binding.as_ref().map(|(id, _)| id.as_str()),
+        expected_model.as_deref(),
+    )?;
     if let Some((_, submit_url)) = binding {
         if settings.submit_url != submit_url {
             return Err(AppError::new(
@@ -1371,20 +1589,28 @@ fn create_batch_job(
     input: batch::CreateBatchJobInput,
 ) -> Result<batch::BatchJob> {
     let is_generation = input.job_type == "generation";
+    let explicit_profile_id = input.profile_id.clone();
     let prefs = if is_generation {
         read_prefs(&app)?
     } else {
         Preferences::default()
     };
-    let config = configuration_from_preferences(&prefs);
+    let (config, provider_tokens) = resolved_generation_config(&prefs);
     with_root(&state, &handle, |root| {
         let expected = if is_generation {
-            Some(project_platform(root)?)
+            Some(project_video_model(root)?)
         } else {
             None
         };
         batch::create_job(root, input, |binding| {
-            batch_generation_settings(&prefs, &config, binding, expected)
+            batch_generation_settings(
+                &prefs,
+                &config,
+                &provider_tokens,
+                binding,
+                explicit_profile_id.as_deref(),
+                expected.as_deref(),
+            )
         })
     })
 }
@@ -1438,11 +1664,18 @@ async fn advance_batch_jobs(
     handle: String,
 ) -> Result<batch::BatchAdvanceResult> {
     let root = root_for(&state, &handle)?;
-    let expected = project_platform(&root)?;
+    let expected = project_video_model(&root)?;
     batch::advance(&root, |binding| {
         let prefs = read_prefs(&app)?;
-        let config = configuration_from_preferences(&prefs);
-        batch_generation_settings(&prefs, &config, binding, Some(expected))
+        let (config, provider_tokens) = resolved_generation_config(&prefs);
+        batch_generation_settings(
+            &prefs,
+            &config,
+            &provider_tokens,
+            binding,
+            None,
+            Some(&expected),
+        )
     })
     .await
 }
@@ -1487,6 +1720,7 @@ pub fn run() {
             set_preview_visible,
             get_generation_settings,
             get_generation_authorization,
+            check_provider_balance,
             set_generation_settings,
             get_audio_settings,
             get_audio_authorization,

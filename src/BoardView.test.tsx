@@ -230,7 +230,7 @@ describe("document asset references", () => {
         select={() => {}}
         defaultVideoApiProfileId={wanProfile.id}
         videoApiProfiles={[wanProfile]}
-        videoWorkflow={optionsFromProfile(wanProfile, "qianwen")}
+        videoWorkflow={optionsFromProfile(wanProfile, "wan")}
         configureGeneration={() => {}}
         useVideo={async () => {}}
       />,

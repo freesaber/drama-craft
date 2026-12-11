@@ -1,5 +1,5 @@
 export type ProjectVideoModel = "h3" | "wan" | "seedance";
-export type SupportedVideoModel = "h3" | "wan";
+export type SupportedVideoModel = ProjectVideoModel;
 export type WanTaskMode = "first_frame" | "reference";
 
 export interface Project {
@@ -47,30 +47,49 @@ export interface FrameVersion {
   archivedReference: string;
   archivedAt: string;
 }
-export type ApiPlatformType = "autodl" | "qianwen";
+export type ApiPlatformType = "autodl" | "qianwen" | "xiaoyunque";
+
+export interface PlatformAccount {
+  id: string;
+  name: string;
+  platform: ApiPlatformType;
+  billingMode?: string;
+  baseUrl: string;
+  hasAuthorization: boolean;
+}
 
 export interface ApiProfile {
   id: string;
   name: string;
-  /** 平台类型；AutoDL（H3）或千问 HappyWan（Wan） */
+  /** 所属平台类型；由关联的 PlatformAccount 同步 */
   type: ApiPlatformType;
+  /** 关联的平台账号 ID（共享密钥） */
+  providerId: string;
+  /** 适用的项目模型族（h3 / wan / seedance），决定该路由可用于哪些项目 */
+  modelFamilies: ProjectVideoModel[];
   /** 提交任务完整 URL，无默认 */
   submitUrl: string;
   /** 查询任务 URL，可用 {task_id} 占位；无默认 */
   queryUrl: string;
+  /** 上传素材 URL（小云雀使用） */
+  uploadUrl?: string;
   /** resolution 下拉选项，JSON 字符串数组 */
   resolutions: string;
   /** 生成面板 seed 默认值（仅 AutoDL） */
   defaultSeed: string;
-  /** 模型名称（仅千问 HappyWan，如 happywan / happywan-prime） */
+  /** 远端模型名称（千问 / 小云雀使用） */
   model?: string;
-  /** 是否生成音轨（仅千问 HappyWan，默认 true） */
+  /** 是否生成音轨（仅千问，默认 true） */
   audio?: boolean;
-  /** 是否添加水印（仅千问 HappyWan，默认 false） */
+  /** 是否添加水印（仅千问，默认 false） */
   watermark?: boolean;
+  /** 是否自动扩写提示词（千问 Wan 3.0 等使用，默认 false） */
+  promptExtend?: boolean;
   hasAuthorization: boolean;
 }
 export interface GenerationSettings {
+  schemaVersion?: number;
+  providers: PlatformAccount[];
   profiles: ApiProfile[];
   activeProfileId: string;
   activeProfileIds?: Record<string, string>;
@@ -165,6 +184,7 @@ export interface CreateBatchJobInput {
   document: string;
   delayHours: number;
   items: BatchJobItemInput[];
+  profileId?: string;
 }
 export interface BatchJobItem {
   itemId: string;

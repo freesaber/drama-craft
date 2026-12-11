@@ -23,7 +23,7 @@ pub struct BatchJobItemInput {
     pub task_mode: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateBatchJobInput {
     pub job_type: String,
@@ -31,6 +31,8 @@ pub struct CreateBatchJobInput {
     pub document: String,
     pub delay_hours: u8,
     pub items: Vec<BatchJobItemInput>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -418,34 +420,60 @@ fn sync_item_from_audio(
 }
 
 fn validate_generation_item(item: &BatchJobItemInput, settings: &GenerationSettings) -> Result<()> {
+    if settings.is_xiaoyunque() {
+        let resolved = generation::resolve_resolution(&item.resolution, &settings.resolutions)?;
+        crate::xiaoyunque::validate_input(
+            &settings.model,
+            &item.prompt,
+            item.duration,
+            &resolved,
+            &item.image_refs,
+            &item.audio_refs,
+            item.task_mode.as_deref(),
+        )
+        .map_err(|err| AppError::new(&err.code, format!("{}：{}", item.shot_id, err.message)))?;
+        return Ok(());
+    }
     if settings.is_qianwen() {
+        let wan30 = generation::is_qianwen_wan30(&settings.model);
+        let max_duration = if wan30 { 30 } else { 45 };
+        let max_images = if wan30 { 10 } else { 50 };
+        let max_audios = if wan30 { 5 } else { 10 };
         if item.prompt.chars().count() > 25_000 {
             return Err(AppError::new(
                 "input",
                 format!("{} 的提示词超过 25000 字限制", item.shot_id),
             ));
         }
-        if item.duration != -1 && !(2..=45).contains(&item.duration) {
+        if item.duration != -1 && !(2..=max_duration).contains(&item.duration) {
             return Err(AppError::new(
                 "input",
-                format!("{} 的时长须为 -1（智能时长）或 2—45 秒", item.shot_id),
+                format!(
+                    "{} 的时长须为 -1（智能时长）或 2—{max_duration} 秒",
+                    item.shot_id
+                ),
             ));
         }
-        if item.image_refs.len() > 50 || item.audio_refs.len() > 10 {
+        if item.image_refs.len() > max_images || item.audio_refs.len() > max_audios {
             return Err(AppError::new(
                 "input",
-                format!("{} 最多支持 50 张参考图、10 段参考音频", item.shot_id),
+                format!(
+                    "{} 最多支持 {max_images} 张参考图、{max_audios} 段参考音频",
+                    item.shot_id
+                ),
             ));
         }
         let use_first_frame = item
             .task_mode
             .as_deref()
             .is_some_and(|mode| mode.eq_ignore_ascii_case("first_frame"));
-        if use_first_frame && (item.image_refs.len() != 1 || !item.audio_refs.is_empty()) {
+        if use_first_frame
+            && (!(1..=2).contains(&item.image_refs.len()) || !item.audio_refs.is_empty())
+        {
             return Err(AppError::new(
                 "input",
                 format!(
-                    "{} 首帧模式仅支持 1 张首帧图，且不能与多图或音频参考混用",
+                    "{} 首帧/首尾帧模式支持 1—2 张图片，且不能与多图或音频参考混用",
                     item.shot_id
                 ),
             ));
@@ -1311,6 +1339,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![sample_item("S001")],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1362,6 +1391,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 2,
                 items: vec![sample_item("S001"), sample_item("S002")],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1394,6 +1424,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![],
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -1413,6 +1444,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![item],
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -1442,6 +1474,7 @@ mod tests {
                     source_task_id: None,
                     task_mode: None,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1473,6 +1506,7 @@ mod tests {
                     source_task_id: None,
                     task_mode: None,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1507,6 +1541,7 @@ mod tests {
                     source_task_id: None,
                     task_mode: None,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1551,6 +1586,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![sample_item("S001"), sample_item("S002")],
+                ..Default::default()
             },
         )
         .unwrap()
@@ -1577,6 +1613,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: String::new(),
+            ..Default::default()
         }
     }
 
@@ -1663,6 +1700,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: String::new(),
+            ..Default::default()
         };
         let initial_active = dummy_settings();
         let connection = generation::open_database(&root).unwrap();
@@ -1679,7 +1717,7 @@ mod tests {
                 .unwrap();
             connection
                 .execute(
-                    "INSERT INTO generation_providers VALUES (?1, ?2, ?3)",
+                    "INSERT INTO generation_providers (task_id, profile_id, base_url) VALUES (?1, ?2, ?3)",
                     params![task_id, profile.profile_id, profile.submit_url],
                 )
                 .unwrap();
@@ -1696,6 +1734,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![sample_item("S001"), repeat],
+                ..Default::default()
             },
             |source| match source {
                 None => Ok(initial_active.clone()),
@@ -1841,6 +1880,7 @@ mod tests {
             audio: true,
             watermark: false,
             authorization: "sk-ws-test".into(),
+            ..Default::default()
         };
         let mut long_shot = sample_item("S001");
         long_shot.duration = 25;
@@ -1859,6 +1899,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![long_shot.clone(), auto_shot],
+                ..Default::default()
             },
             |_| Ok(hw_settings.clone()),
         )
@@ -1879,6 +1920,7 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![long_shot],
+                ..Default::default()
             },
             |_| Ok(dummy_settings()),
         )
@@ -1896,8 +1938,77 @@ mod tests {
                 document: "01.md".into(),
                 delay_hours: 0,
                 items: vec![bad_dur],
+                ..Default::default()
             },
             |_| Ok(hw_settings.clone()),
+        )
+        .is_err());
+
+        // Xiaoyunque batch validation (MiniMax-H3 + Seedance 2.0 1080p guard)
+        let xyq_h3_settings = GenerationSettings {
+            profile_id: "xyq-h3".into(),
+            provider_id: "p-xyq".into(),
+            platform_type: "xiaoyunque".into(),
+            submit_url: "http://127.0.0.1:1/submit_run".into(),
+            query_url: "http://127.0.0.1:1/query".into(),
+            upload_url: "http://127.0.0.1:1/upload".into(),
+            resolutions: vec!["720p横(16:9)".into(), "1080p横(16:9)".into()],
+            model: "MiniMax-H3".into(),
+            authorization: "xyq-ak".into(),
+            ..Default::default()
+        };
+        let mut xyq_ok = sample_item("S010");
+        xyq_ok.resolution = "720p横(16:9)".into();
+        let xyq_job = super::create_job(
+            root,
+            CreateBatchJobInput {
+                job_type: "generation".into(),
+                name: "小云雀 H3".into(),
+                document: "01.md".into(),
+                delay_hours: 0,
+                items: vec![xyq_ok],
+                ..Default::default()
+            },
+            |_| Ok(xyq_h3_settings.clone()),
+        )
+        .unwrap();
+        assert_eq!(xyq_job.items[0].resolution, "720p横(16:9)");
+
+        let mut xyq_bad_1080 = sample_item("S011");
+        xyq_bad_1080.resolution = "1080p横(16:9)".into();
+        assert!(super::create_job(
+            root,
+            CreateBatchJobInput {
+                job_type: "generation".into(),
+                name: "小云雀 1080p 校验".into(),
+                document: "01.md".into(),
+                delay_hours: 0,
+                items: vec![xyq_bad_1080],
+                ..Default::default()
+            },
+            |_| Ok(xyq_h3_settings.clone()),
+        )
+        .is_err());
+
+        // Qianwen wan3.0-video enforces 30s cap
+        let wan3_settings = GenerationSettings {
+            model: "wan3.0-video".into(),
+            ..hw_settings
+        };
+        let mut wan3_too_long = sample_item("S012");
+        wan3_too_long.duration = 35;
+        wan3_too_long.resolution = "720P横(16:9)".into();
+        assert!(super::create_job(
+            root,
+            CreateBatchJobInput {
+                job_type: "generation".into(),
+                name: "Wan3 超时长".into(),
+                document: "01.md".into(),
+                delay_hours: 0,
+                items: vec![wan3_too_long],
+                ..Default::default()
+            },
+            |_| Ok(wan3_settings.clone()),
         )
         .is_err());
     }

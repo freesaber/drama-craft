@@ -44,10 +44,10 @@ pub fn validate_video_model(model: &str) -> Result<String> {
     match model.trim().to_ascii_lowercase().as_str() {
         "h3" => Ok("h3".into()),
         "wan" => Ok("wan".into()),
-        "seedance" => Err(AppError::new("config", "暂不支持 Seedance 模型类型")),
+        "seedance" => Ok("seedance".into()),
         _ => Err(AppError::new(
             "config",
-            "不支持的项目模型类型，请选择 H3 或 Wan",
+            "不支持的项目模型类型，请选择 H3、Wan 或 Seedance",
         )),
     }
 }
@@ -648,10 +648,10 @@ pub fn create_project_with_model(
     fs::create_dir(&root)?; // Deliberately fails if the directory already exists.
     let root = fs::canonicalize(root)?;
     configure_project_with_model(&root, character_source, voice_source, Some(&video_model))?;
-    let outline_model_note = if video_model == "wan" {
-        "- 视频模型类型：wan（千问 HappyWan，创建项目后已固定，不可修改；单条时长 2—45 秒，分辨率 480P / 720P / 1080P）"
-    } else {
-        "- 视频模型类型：h3（MiniMax H3，通过 AutoDL 调用，创建项目后已固定，不可修改；单条时长 1—15 秒）"
+    let outline_model_note = match video_model.as_str() {
+        "wan" => "- 视频模型类型：wan（Wan / 千问 HappyWan / Wan 3.0；锁定剧本与提示词范式，创建项目后已固定，不可修改；生成时可自由选择兼容平台，如千问 AI 平台或小云雀）",
+        "seedance" => "- 视频模型类型：seedance（Seedance 2.0 / 2.5；锁定剧本与提示词范式，创建项目后已固定，不可修改；生成时可选择兼容平台，如小云雀）",
+        _ => "- 视频模型类型：h3（MiniMax H3；锁定剧本与提示词范式，创建项目后已固定，不可修改；生成时可自由选择兼容平台，如 AutoDL 或小云雀）",
     };
     create_document(
         &root,
@@ -660,10 +660,10 @@ pub fn create_project_with_model(
             "# 故事大纲\n\n## 故事背景\n\n> 在此填写世界观、时代、基本设定。\n\n## 人物与目标\n\n> 列出主要角色及其性格、动机、关系。包括外貌特征简述，便于后续生成角色参考图。\n>\n> 示例格式：\n> - **角色名**：种族/外貌特征，性格，动机，与其他角色的关系\n\n## 完整故事\n\n> 完整故事梗概（3–5 段），含主要转折点。从开头写到结尾，不留悬念。\n\n## 分集规划\n\n> 每集核心事件与转折。按剧情自然划分章节，不预先硬凑集数。\n>\n> 示例格式：\n>\n> | 集 | 名称 | 剧情任务 |\n> |---|---|---|\n> | 0001 | 集名 | 本集核心事件 |\n\n## 旁白、对白与设计约束\n\n> {outline_model_note}\n> - 旁白决定：待与用户确认（使用 / 不使用）\n> - 大纲确认后先完成全剧人物与对白，再写第0001集分镜\n> - 连续性注意事项（伤势、武器、人物关系的跨镜继承）\n> - 后续设计的约束和检查清单\n"
         ),
     )?;
-    let dialogue_duration_range = if video_model == "wan" {
-        "2—45 秒"
-    } else {
-        "1—15 秒"
+    let dialogue_duration_range = match video_model.as_str() {
+        "wan" => "2—45 秒（依据所选具体模型与平台）",
+        "seedance" => "4—15 秒",
+        _ => "1—15 秒",
     };
     create_document(
         &root,
@@ -759,6 +759,9 @@ fn agents_md(
     if video_model == "wan" {
         return agents_md_wan(project_name, char_dir, voice_directory, &voice_table);
     }
+    if video_model == "seedance" {
+        return agents_md_seedance(project_name, char_dir, voice_directory, &voice_table);
+    }
     format!(
         r#"# {project_name}
 
@@ -770,8 +773,8 @@ fn agents_md(
 
 ## 项目视频模型
 
-- **视频模型类型**：`h3`（MiniMax H3，通过 AutoDL 接口调用；创建项目后已固定，不可修改）
-- **单条时长范围**：1—15 秒整数
+- **视频模型族**：`h3`（MiniMax H3；**锁定剧本与提示词范式，创建项目后已固定，不可修改**；生成时可在客户端自由选择兼容平台，如 AutoDL 或小云雀）
+- **单条时长范围**：1—15 秒整数（具体上限取决于实际选用的平台配置）
 - **素材上限**：每镜 1—9 张参考图（`ref_image_0` 起）、0—3 段参考音频（`ref_audio_0` 起）
 - **提示词体系**：MiniMax H3 Ref2VA 六节结构（`<Picture N>` / `<Subject N>` / `<Audio N>` / `<d>[Chinese] ...</d>`）
 
@@ -1476,13 +1479,13 @@ fn agents_md_wan(
 > 本文件由 DramaCraft 自动生成，供第三方编辑器（Cursor、Codex、Claude 等）
 > 识别项目结构并辅助创作剧本。请勿删除；可按需补充项目特有的约束。
 
-本目录是一个 **DramaCraft 短剧项目（千问 HappyWan）**。当前项目为空，尚未创建任何剧本。
+本目录是一个 **DramaCraft 短剧项目（Wan / 千问 HappyWan）**。当前项目为空，尚未创建任何剧本。
 请按照下方【创作引导流程】逐步与用户对话，完成从选题到分镜提示词的全部创作。
 
 ## 项目视频模型
 
-- **视频模型类型**：`wan`（千问 HappyWan，支持 `happywan` 标准版与 `happywan-prime` 优速版，通过千问 AI 平台接口调用；**创建项目后已固定，不可修改**）
-- **单条时长范围**：2—45 秒整数（接口亦支持 `-1` 智能时长；短剧分镜建议按实际节拍与台词容量填写 2—45 秒整数，常规交锋建议 6—15 秒，连续长场可按需延至 15—30 秒，单条硬上限 45 秒）
+- **视频模型族**：`wan`（千问 HappyWan / Wan 3.0 提示词范式；**锁定剧本与提示词范式，创建项目后已固定，不可修改**；生成时可在客户端选择千问 AI 平台 `happywan` / `happywan-prime` / `wan3.0-video` 或小云雀 `wan3.0` 等兼容平台路由）
+- **单条时长范围**：2—45 秒整数（HappyWan 支持 2—45 秒或 `-1` 智能时长，Wan 3.0 典型支持 2—30 秒；常规交锋建议 6—15 秒，连续长场按实际路由上限安排）
 - **分辨率与宽高比**：输出档位支持 `480P`、`720P`、`1080P`；宽高比支持 `16:9`、`9:16`、`adaptive`、`4:3`、`3:4`、`1:1`、`21:9`。文档中写作 `480P横(16:9)`、`720P横(16:9)`、`1080P横(16:9)`、`720P竖(9:16)`、`720P自适应(adaptive)` 等（无空格）
 - **两种素材模式（严禁混用）**：
   - **全模态参考模式（`reference`，推荐用于带角色/场景参考图或带音色参考音频的分镜）**：`input.media` 使用 `reference_image`（最多 50 张，单文件 ≤ 30 MB）与 `reference_audio`（最多 10 段，WAV 或 MP3，单段 2—45 秒、总时长 ≤ 45 秒、单文件 ≤ 15 MB），在提示词中用 `@图1`、`@图2`、`@音频1` 等按类型顺序引用，并显式写明 `以 @图1 作为首帧`。
@@ -1745,9 +1748,103 @@ GPT附件：**图片1＝王宫大殿（`0001 素材_王宫大殿.png`）；图�
 ## 注意事项
 
 - Markdown 是唯一的编辑源，不要手动编辑 `.drama-craft/` 目录下的文件。
-- 本项目已固定为 **千问 HappyWan（`wan`）**，创建后不可切换为 H3 或 Seedance。
+- 本项目已固定为 **Wan / 千问 HappyWan（`wan`）** 模型族（决定剧本与提示词规范），生成时可自由选择千问 AI 平台、小云雀等兼容路由，但不可改为 H3 或 Seedance。
 - 分镜 ID 在同一集内不可重复，角色 ID 跨集保持一致，伤势、道具、关系等状态跨镜继承。
 - 正式分镜一次只写一集，更新 `assets.json` 并完成自检后再写下一集。
+"#
+    )
+}
+
+fn agents_md_seedance(
+    project_name: &str,
+    char_dir: &str,
+    voice_directory: &str,
+    voice_table: &str,
+) -> String {
+    format!(
+        r#"# {project_name}
+
+> 本文件由 DramaCraft 自动生成，供第三方编辑器（Cursor、Codex、Claude 等）
+> 识别项目结构并辅助创作剧本。请勿删除；可按需补充项目特有的约束。
+
+本目录是一个 **DramaCraft 短剧项目（Seedance）**。当前项目为空，尚未创建任何剧本。
+请按照下方【创作引导流程】逐步与用户对话，完成从选题到分镜提示词的全部创作。
+
+## 项目视频模型
+
+- **视频模型族**：`seedance`（Seedance 2.0 / 2.5；**锁定剧本与提示词范式，创建项目后已固定，不可修改**；生成时可在客户端选择小云雀等兼容平台路由）
+- **单条时长范围**：建议 4—15 秒整数（以实际选用平台和子模型上限为准）
+- **参考素材约束**：
+  - **Seedance 2.0 系列**：单镜最多 9 张参考图、3 段参考音频（单段 2—15 秒、总时长 ≤ 15 秒，且音频不可单独提交，须同时含图片或视频素材）。
+  - **Seedance 2.5**：单镜最多 30 张参考图、10 段参考音频（单段 2—30 秒、总时长 ≤ 30 秒）。
+  - **首尾帧模式**：仅传 1—2 张首帧/尾帧图像，不附带参考音频。
+- **提示词体系**：中文自然语言多镜头分镜叙事，使用 `@图1` / `@图片1`、`@音频1` 引用上传素材表；**不要**使用 MiniMax H3 的英文六节骨架或 `<Picture N>` / `<Subject N>` / `<d>` 标签。
+
+## 创作引导流程
+
+1. 确认题材、目标集数、画面风格与是否使用旁白（写入 `剧本大纲.md`）。
+2. 先完成全剧人物登记与逐集对白（`全剧人物与对白.md`，每镜建议 4—15 秒），确认后再写第0001集。
+3. 每集独立 `.md` 文件（`0001 集名.md`），首行固定 `<!-- drama-craft:episode:v1 -->`，包含角色绑定表、素材表、新增素材提示词、声音安排表与全部分镜（`### 故事走向`、`### 首帧生成`、`### 视频生成`）。
+4. 每次写出后同步更新根目录 `assets.json` 与自检格式。
+
+## 目录与素材库
+
+- 角色图目录：`{char_dir}`
+- 声音样本目录：`{voice_directory}`
+- 根目录 `assets.json` 初始为 `{{"schemaVersion":1,"assets":[]}}`。
+
+#### 可用音色列表（创建时快照）
+
+{voice_table}
+
+## 分集剧本格式（v1 · Seedance）
+
+- 文件头：`<!-- drama-craft:episode:v1 -->`，接 `# 第0001集 集名` 与 `本集内容：...`。
+- 四列表头不可改列：`## 角色绑定`（`角色ID | 名称 | 角色图 | 音色文件`）、`## 本集使用素材`（`素材ID | 名称 | 类型 | 文件`）、`## 本集声音安排`（`镜号 | 角色ID | 角色名称 | 台词`）。
+- 单镜示例如下（原创示意）：
+
+```markdown
+## S0001 殿前对话
+
+角色：C0001
+
+### 故事走向
+
+秦墨站在王宫大殿廊下开口询问。
+
+### 首帧生成
+
+出图文件名：`0001 首帧_S0001.png`。
+
+GPT附件：**图片1＝王宫大殿（`0001 素材_王宫大殿.png`）；图片2＝秦墨参考图（`0001 素材_秦墨.png`）**。
+
+**首帧图片提示词**
+
+\```text
+16:9横向单幅画面。[此处逐字写入已确认的核心画面风格词]。场景布局与光线沿用图片1，秦墨外貌与服饰沿用图片2。只画动作开始前的静态一刻，无文字、字幕或水印。
+\```
+
+### 视频生成
+
+视频文件名：`0001 S0001.mp4`。
+
+| API参数 | 提示词标签 | 上传素材 |
+|---|---|---|
+| `reference_image_1` | `@图1` | `0001 首帧_S0001.png` |
+| `reference_image_2` | `@图2` | `0001 素材_秦墨.png` |
+| `reference_audio_1` | `@音频1` | `F:/声音库/男声_青年_程寒_年轻利落.mp3` |
+
+**视频提示词｜duration=6，resolution=720p横(16:9)**
+
+\```text
+以 @图1 为首帧，秦墨外貌与服饰参考 @图2，说话音色参考 @音频1。中景固定机位，[填入核心画面风格词]，王宫大殿青石廊下暖光侧照。秦墨神色沉稳抬眼看向画外，语气低沉地说：「人可带来了？」随后嘴唇合拢，衣袖随微风轻动。环境仅留轻微室内底噪，无配乐、无字幕、无水印。
+\```
+```
+
+## 注意事项
+
+- Markdown 是唯一的编辑源，不要手动编辑 `.drama-craft/` 目录下的文件。
+- 本项目已固定为 **Seedance（`seedance`）** 模型族，不可改为 H3 或 Wan；视频模型具体路由在客户端内选择兼容平台。
 "#
     )
 }

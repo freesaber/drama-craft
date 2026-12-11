@@ -4,7 +4,8 @@ import {
   HAPPYWAN_DEFAULT_RESOLUTIONS,
   PROJECT_VIDEO_MODELS,
   QIANWEN_PRESETS,
-  activeProfileIdForPlatform,
+  XIAOYUNQUE_PRESETS,
+  activeRouteIdForModel,
   autodlApiProfile,
   autodlPresetValues,
   detectAutodlPreset,
@@ -15,15 +16,17 @@ import {
   matchConfiguredResolution,
   migrateApiProfile,
   migrateGenerationSettings,
+  normalizeProjectVideoModel,
   optionsFromProfile,
   parseHappyWanResolution,
   parseResolutionsJson,
-  platformForProjectModel,
+  parseXiaoyunqueResolution,
   profileForVideoBinding,
-  profilesForPlatform,
   qianwenApiProfile,
   resolutionLabelKey,
+  routesForModel,
   videoApiName,
+  xiaoyunqueApiProfile,
 } from "./videoWorkflows";
 
 describe("videoWorkflows", () => {
@@ -161,6 +164,8 @@ describe("videoWorkflows", () => {
       id: "1",
       name: "minimax_h3_zm_u30",
       type: "autodl",
+      providerId: "p-autodl",
+      modelFamilies: ["h3"],
       submitUrl:
         "https://autodl.art/api/v1/comfyui/comfyui_workflow/minimax_h3_zm_u30",
       queryUrl:
@@ -202,6 +207,8 @@ describe("videoWorkflows", () => {
       id: "1",
       name: "自定义",
       type: "autodl",
+      providerId: "p-autodl",
+      modelFamilies: ["h3"],
       submitUrl: "https://example.test/submit",
       queryUrl: "https://example.test/result/{task_id}",
       resolutions: formatResolutionsJson(
@@ -247,21 +254,27 @@ describe("videoWorkflows", () => {
     expect(settings.profiles[0].queryUrl).toContain("result/{task_id}");
   });
 
-  it("supports h3 and wan project models while marking seedance unsupported", () => {
+  it("supports h3, wan, and seedance project model families", () => {
     expect(
       PROJECT_VIDEO_MODELS.map((item) => [item.id, item.supported]),
     ).toEqual([
       ["h3", true],
       ["wan", true],
-      ["seedance", false],
+      ["seedance", true],
     ]);
-    expect(platformForProjectModel("h3")).toBe("autodl");
-    expect(platformForProjectModel("wan")).toBe("qianwen");
-    expect(platformForProjectModel(undefined)).toBe("autodl");
+    expect(normalizeProjectVideoModel("h3")).toBe("h3");
+    expect(normalizeProjectVideoModel("wan")).toBe("wan");
+    expect(normalizeProjectVideoModel("seedance")).toBe("seedance");
+    expect(normalizeProjectVideoModel(undefined)).toBe("h3");
   });
 
-  it("builds Qianwen HappyWan presets, aligns resolutions, and keeps per-platform defaults", () => {
-    const payg = qianwenApiProfile("wan-1", QIANWEN_PRESETS[1]);
+  it("builds Qianwen and Xiaoyunque presets and supports cross-platform model-family routing", () => {
+    const payg = qianwenApiProfile(
+      "wan-1",
+      QIANWEN_PRESETS[1],
+      "p-qw-payg",
+      "https://maas.qianwenaiapi.com/api/v1",
+    );
     expect(payg.type).toBe("qianwen");
     expect(payg.model).toBe("happywan-prime");
     expect(payg.submitUrl).toBe(
@@ -270,10 +283,38 @@ describe("videoWorkflows", () => {
     expect(payg.audio).toBe(true);
     expect(payg.watermark).toBe(false);
 
-    const tokenPlan = qianwenApiProfile("wan-sp", QIANWEN_PRESETS[2]);
+    const tokenPlan = qianwenApiProfile(
+      "wan-sp",
+      QIANWEN_PRESETS[0],
+      "p-qw-sp",
+      "https://token-plan.maas.qianwenaiapi.com/api/v1",
+    );
     expect(tokenPlan.submitUrl).toContain("token-plan.maas.qianwenaiapi.com");
 
-    const options = optionsFromProfile(payg, "qianwen");
+    const xyqH3 = xiaoyunqueApiProfile(
+      "xyq-h3",
+      XIAOYUNQUE_PRESETS[0],
+      "p-xyq",
+      "https://xyq.jianying.com",
+    );
+    expect(xyqH3.type).toBe("xiaoyunque");
+    expect(xyqH3.model).toBe("MiniMax-H3");
+    expect(xyqH3.modelFamilies).toEqual(["h3"]);
+    expect(xyqH3.uploadUrl).toBe("https://xyq.jianying.com/api/biz/v1/skill/upload_file");
+
+    const xyqSeedance = xiaoyunqueApiProfile(
+      "xyq-sd",
+      XIAOYUNQUE_PRESETS.find((p) => p.model === "Seedance_2.5")!,
+      "p-xyq",
+      "https://xyq.jianying.com",
+    );
+    const sdOptions = optionsFromProfile(xyqSeedance, "seedance");
+    expect(sdOptions.platformType).toBe("xiaoyunque");
+    expect(sdOptions.maxImages).toBe(30);
+    expect(sdOptions.maxAudios).toBe(10);
+    expect(sdOptions.maxDuration).toBe(30);
+
+    const options = optionsFromProfile(payg, "wan");
     expect(options.platformType).toBe("qianwen");
     expect(options.maxImages).toBe(50);
     expect(options.maxAudios).toBe(10);
@@ -287,6 +328,11 @@ describe("videoWorkflows", () => {
       resolution: "720P",
       ratio: "16:9",
     });
+    expect(parseXiaoyunqueResolution("720p横(16:9)")).toEqual({
+      resolution: "720p",
+      ratio: "16:9",
+    });
+    expect(parseXiaoyunqueResolution("720p自适应(adaptive)")).toBeNull();
     expect(alignResolutionOption("720p横", HAPPYWAN_DEFAULT_RESOLUTIONS)).toBe(
       "720P横(16:9)",
     );
@@ -297,28 +343,36 @@ describe("videoWorkflows", () => {
       "1080P自适应(adaptive)",
     );
 
-    const h3 = autodlApiProfile("h3-1", AUTODL_RESOLUTION_PRESETS[0]);
+    const h3 = autodlApiProfile("h3-1", AUTODL_RESOLUTION_PRESETS[0], "p-autodl");
     const migrated = migrateGenerationSettings({
       activeProfileId: h3.id,
       activeProfileIds: { autodl: h3.id, qianwen: payg.id },
       profiles: [
         h3 as unknown as Record<string, unknown>,
+        xyqH3 as unknown as Record<string, unknown>,
         {
           ...(payg as unknown as Record<string, unknown>),
           audio: false,
           watermark: true,
         },
+        xyqSeedance as unknown as Record<string, unknown>,
       ],
     });
-    expect(profilesForPlatform(migrated, "autodl").map((p) => p.id)).toEqual([
+    // Both AutoDL H3 and Xiaoyunque MiniMax-H3 are returned for "h3" projects!
+    expect(routesForModel(migrated, "h3").map((p) => p.id)).toEqual([
       "h3-1",
+      "xyq-h3",
     ]);
-    expect(profilesForPlatform(migrated, "qianwen").map((p) => p.id)).toEqual([
+    expect(routesForModel(migrated, "wan").map((p) => p.id)).toEqual([
       "wan-1",
     ]);
-    expect(activeProfileIdForPlatform(migrated, "autodl")).toBe("h3-1");
-    expect(activeProfileIdForPlatform(migrated, "qianwen")).toBe("wan-1");
-    const restoredWan = profilesForPlatform(migrated, "qianwen")[0];
+    expect(routesForModel(migrated, "seedance").map((p) => p.id)).toEqual([
+      "xyq-sd",
+    ]);
+    expect(activeRouteIdForModel(migrated, "h3")).toBe("h3-1");
+    expect(activeRouteIdForModel(migrated, "wan")).toBe("wan-1");
+    expect(activeRouteIdForModel(migrated, "seedance")).toBe("xyq-sd");
+    const restoredWan = routesForModel(migrated, "wan")[0];
     expect(restoredWan.model).toBe("happywan-prime");
     expect(restoredWan.audio).toBe(false);
     expect(restoredWan.watermark).toBe(true);
