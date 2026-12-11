@@ -3375,7 +3375,13 @@ input[type="radio"] {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) 104px minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
-  margin: 0 0 14px;
+  margin: 0 0 8px;
+}
+
+.generation-review-limits {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .generation-review-parameters label {

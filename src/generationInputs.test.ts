@@ -10,6 +10,7 @@ import {
   shotAudioInputs,
   shotGenerationPayload,
   shotImageInputs,
+  sourceReferenceTag,
 } from "./generationInputs";
 import type { EpisodeData, ShotCard, SourceField } from "./types";
 
@@ -289,7 +290,9 @@ describe("generationInputs", () => {
     expect(generationPromptIssues(prepared.prompt, 9, 1, "qianwen")).toEqual(
       [],
     );
-    expect(generationPromptIssues("引用 @图3 和 @音频2", 2, 1, "qianwen")).toEqual([
+    expect(
+      generationPromptIssues("引用 @图3 和 @音频2", 2, 1, "qianwen"),
+    ).toEqual([
       { tag: "@图3", kind: "missing-reference" },
       { tag: "@音频2", kind: "missing-reference" },
     ]);
@@ -377,13 +380,60 @@ describe("generationInputs", () => {
     ).toBe(false);
 
     const sdPrepared = prepareGenerationSelection(
-      "以 @图片1 为首帧，使用 @音频1 音色。",
-      [{ reference: "frame.png", label: "@图1" }],
+      "以 @图片1 为首帧，参考 @图片2 外貌，使用 @音频1 音色。",
+      [
+        { reference: "frame.png", label: "@图1" },
+        { reference: "role_drop.png", label: "@图2" },
+        { reference: "role_keep.png", label: "@图3" },
+      ],
       [{ reference: "voice.mp3", label: "@音频1" }],
-      [true],
+      [true, false, true],
       [true],
       "seedance",
     );
-    expect(sdPrepared.prompt).toBe("以 @图1 为首帧，使用 @音频1 音色。");
+    expect(sdPrepared.prompt).toBe(
+      "以 @图1 为首帧，参考 ⟦已取消 图 2⟧ 外貌，使用 @音频1 音色。",
+    );
+    expect(sdPrepared.imageRefs).toEqual(["frame.png", "role_keep.png"]);
+    expect(generationPromptIssues(sdPrepared.prompt, 2, 1, "seedance")).toEqual(
+      [{ tag: "@图2", kind: "cancelled-reference" }],
+    );
+    expect(
+      generationPromptIssues("参考 @图片3 和 @音频2", 2, 1, "seedance"),
+    ).toEqual([
+      { tag: "@图3", kind: "missing-reference" },
+      { tag: "@音频2", kind: "missing-reference" },
+    ]);
+  });
+
+  it("shows original mapping labels and flags unmapped or ambiguous source slots before renumbering", () => {
+    const images = [
+      { reference: "frame.png", label: "@图片3" },
+      { reference: "role.png", label: "@图10" },
+      { reference: "prop.png", label: "@图片10" },
+    ];
+    const audios = [{ reference: "voice.wav", label: "@音频4" }];
+    expect(sourceReferenceTag(images[0], "Picture", 0, "seedance")).toBe(
+      "@图3",
+    );
+    expect(sourceReferenceTag(audios[0], "Audio", 0, "seedance")).toBe(
+      "@音频4",
+    );
+
+    const prepared = prepareGenerationSelection(
+      "参考 @图1、@图片3、@图10，音色使用 @音频4。",
+      images,
+      audios,
+      [],
+      [],
+      "seedance",
+    );
+    expect(prepared.prompt).toBe(
+      "参考 ⟦未匹配 图 1⟧、@图1、⟦未匹配 图 10⟧，音色使用 @音频1。",
+    );
+    expect(generationPromptIssues(prepared.prompt, 3, 1, "seedance")).toEqual([
+      { tag: "@图1", kind: "missing-reference" },
+      { tag: "@图10", kind: "missing-reference" },
+    ]);
   });
 });

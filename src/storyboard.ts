@@ -378,11 +378,13 @@ export function parseStoryboard(source: string): Storyboard {
           const tag = cellPlain(cells[1]);
           const reference = cellReference(cells[2]);
           const kind =
-            /^(?:ref_image_\d+|reference_image(?:_\d+)?|first_frame|last_frame)$/i.test(
+            /^(?:ref_image_\d+|reference_image(?:_\d+)?|image_\d+|first_frame|last_frame)$/i.test(
               param,
             )
               ? "image"
-              : /^(?:ref_audio_\d+|reference_audio(?:_\d+)?)$/i.test(param)
+              : /^(?:ref_audio_\d+|reference_audio(?:_\d+)?|audio_\d+)$/i.test(
+                    param,
+                  )
                 ? "audio"
                 : null;
           if (!kind || !reference) continue;
@@ -399,10 +401,14 @@ export function parseStoryboard(source: string): Storyboard {
         }
       }
     }
+    const frameOrder = ["first_frame", "last_frame"];
     videoInputsRaw.sort((a, b) => {
       const kindOrder =
         (a.kind === "audio" ? 1 : 0) - (b.kind === "audio" ? 1 : 0);
       if (kindOrder !== 0) return kindOrder;
+      const aFrame = frameOrder.indexOf(a.param.toLowerCase());
+      const bFrame = frameOrder.indexOf(b.param.toLowerCase());
+      if (aFrame >= 0 && bFrame >= 0) return aFrame - bFrame;
       const aNum = /(\d+)$/.exec(a.param);
       const bNum = /(\d+)$/.exec(b.param);
       if (aNum && bNum) return Number(aNum[1]) - Number(bNum[1]);

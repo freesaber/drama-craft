@@ -3,6 +3,7 @@ import {
   generationPromptIssues,
   inferWanTaskMode,
   isValidDurationForOptions,
+  prepareGenerationSelection,
   shotAudioInputs,
   shotImageInputs,
 } from "./generationInputs";
@@ -17,6 +18,7 @@ import {
   activeRouteIdForModel,
   alignResolutionOption,
   inferDefaultFamiliesForProfile,
+  isXiaoyunqueSeedance20,
   optionsFromProfile,
   profileForVideoBinding,
   providerForRoute,
@@ -133,22 +135,55 @@ export async function batchGenerationCandidates(
       const workflow = optionsFromProfile(profile, modelFamily);
       if (profile && !workflow.resolutions.length)
         missing.push(ui.batch.configureVideoResolution);
-      const imageRefs = shotImageInputs(
+      const images = shotImageInputs(
         card,
         board.episode,
-        workflow.maxImages,
+        modelFamily !== "h3" && card.videoInputs.length
+          ? Infinity
+          : workflow.maxImages,
         modelFamily,
-      ).map((item) => item.reference);
-      const audioRefs = shotAudioInputs(
+      );
+      const audios = shotAudioInputs(
         card,
         board.episode,
-        workflow.maxAudios,
+        modelFamily !== "h3" && card.videoInputs.length
+          ? Infinity
+          : workflow.maxAudios,
         modelFamily,
-      ).map((item) => item.reference);
-      const prompt = card.fields.videoPrompt.value.trim();
+      );
+      const sourcePrompt = card.fields.videoPrompt.value.trim();
+      const { prompt, imageRefs, audioRefs } =
+        modelFamily === "h3"
+          ? {
+              prompt: sourcePrompt,
+              imageRefs: images.map((item) => item.reference),
+              audioRefs: audios.map((item) => item.reference),
+            }
+          : prepareGenerationSelection(
+              sourcePrompt,
+              images,
+              audios,
+              [],
+              [],
+              modelFamily,
+            );
       if (!prompt) missing.push(ui.batch.missingPrompt);
       if (workflow.requiresImage && !imageRefs.length)
         missing.push(ui.batch.missingImages);
+      if (imageRefs.length > workflow.maxImages)
+        missing.push(
+          ui.generation.exceedsMaxImages(imageRefs.length, workflow.maxImages),
+        );
+      if (audioRefs.length > workflow.maxAudios)
+        missing.push(
+          ui.generation.exceedsMaxAudios(audioRefs.length, workflow.maxAudios),
+        );
+      if (
+        isXiaoyunqueSeedance20(workflow) &&
+        !imageRefs.length &&
+        audioRefs.length
+      )
+        missing.push(ui.generation.seedance20AudioOnlyWarning);
       const duration = Number(card.fields.duration.value || "5");
       if (!isValidDurationForOptions(duration, workflow))
         missing.push(

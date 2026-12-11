@@ -11,6 +11,7 @@ import {
   regenerationSelections,
   shotAudioInputs,
   shotImageInputs,
+  sourceReferenceTag,
   type InputAsset,
 } from "./generationInputs";
 import { Asset } from "./Preview";
@@ -25,6 +26,7 @@ import { ui } from "./i18n";
 import {
   alignResolutionOption,
   isRouteReady,
+  isXiaoyunqueSeedance20,
   normalizeProjectVideoModel,
   optionsFromProfile,
   profileForVideoBinding,
@@ -195,14 +197,27 @@ export default function GenerationPanel({
   const promptDialect = normalizeProjectVideoModel(project.metadata.videoModel);
   const isAtTagModel = promptDialect !== "h3";
   const platformType = videoWorkflow.platformType;
+  const hasVideoInputs = card.videoInputs.length > 0;
 
   const imageInputs = useMemo(
-    () => shotImageInputs(card, episode, videoWorkflow.maxImages, promptDialect),
-    [card, episode, videoWorkflow.maxImages, promptDialect],
+    () =>
+      shotImageInputs(
+        card,
+        episode,
+        hasVideoInputs ? Infinity : videoWorkflow.maxImages,
+        promptDialect,
+      ),
+    [card, episode, hasVideoInputs, videoWorkflow.maxImages, promptDialect],
   );
   const audioInputs = useMemo(
-    () => shotAudioInputs(card, episode, videoWorkflow.maxAudios, promptDialect),
-    [card, episode, videoWorkflow.maxAudios, promptDialect],
+    () =>
+      shotAudioInputs(
+        card,
+        episode,
+        hasVideoInputs ? Infinity : videoWorkflow.maxAudios,
+        promptDialect,
+      ),
+    [card, episode, hasVideoInputs, videoWorkflow.maxAudios, promptDialect],
   );
   const reviewApiChoices = useMemo(
     () =>
@@ -221,6 +236,36 @@ export default function GenerationPanel({
         };
       }),
     [videoApiProfiles, videoProviders, promptDialect],
+  );
+  const maxRouteImages = useMemo(
+    () =>
+      Math.max(
+        videoWorkflow.maxImages,
+        ...reviewApiChoices.map((choice) => choice.options.maxImages),
+      ),
+    [videoWorkflow.maxImages, reviewApiChoices],
+  );
+  const maxRouteAudios = useMemo(
+    () =>
+      Math.max(
+        videoWorkflow.maxAudios,
+        ...reviewApiChoices.map((choice) => choice.options.maxAudios),
+      ),
+    [videoWorkflow.maxAudios, reviewApiChoices],
+  );
+  const reviewAllImageInputs = useMemo(
+    () =>
+      hasVideoInputs
+        ? imageInputs
+        : shotImageInputs(card, episode, maxRouteImages, promptDialect),
+    [card, episode, hasVideoInputs, imageInputs, maxRouteImages, promptDialect],
+  );
+  const reviewAllAudioInputs = useMemo(
+    () =>
+      hasVideoInputs
+        ? audioInputs
+        : shotAudioInputs(card, episode, maxRouteAudios, promptDialect),
+    [card, episode, hasVideoInputs, audioInputs, maxRouteAudios, promptDialect],
   );
   const reviewApi = reviewApiChoices.find(
     ({ profile, ready }) => ready && profile.id === reviewRequest?.profileId,
@@ -243,6 +288,15 @@ export default function GenerationPanel({
     reviewOptions.platformType === "xiaoyunque" &&
     reviewResolution.toLowerCase().startsWith("1080p") &&
     reviewOptions.model.toLowerCase() !== "seedance2.0_vision";
+  const exceedsMaxImages = selectedImageCount > reviewOptions.maxImages;
+  const exceedsMaxAudios = selectedAudioCount > reviewOptions.maxAudios;
+  const seedance20AudioOnly =
+    isXiaoyunqueSeedance20(reviewOptions) &&
+    selectedImageCount === 0 &&
+    selectedAudioCount > 0;
+  const durationOutOfRange = reviewRequest
+    ? !isValidDurationForOptions(reviewRequest.duration, reviewOptions)
+    : false;
   const effectiveWanTaskMode: WanTaskMode =
     canUseFirstFrameMode && reviewRequest?.taskMode === "first_frame"
       ? "first_frame"
@@ -329,8 +383,8 @@ export default function GenerationPanel({
     );
     const chosenImages = images.filter(Boolean).length;
     const chosenAudios = audios.filter(Boolean).length;
-    const initialRoute = defaultApi ?? reviewApiChoices.find(({ ready }) => ready);
-    const initialOptions = initialRoute?.options ?? videoWorkflow;
+    const initialRoute =
+      defaultApi ?? reviewApiChoices.find(({ ready }) => ready);
     setReviewBasePrompt(prompt);
     setReviewImageInputs(reviewImageAssets);
     setReviewAudioInputs(reviewAudioAssets);
@@ -340,37 +394,42 @@ export default function GenerationPanel({
     setReviewRequest({
       ...request,
       profileId: initialRoute?.profile.id ?? "",
-      taskMode: initialOptions.supportsFirstFrameMode
-        ? (request.taskMode ?? inferWanTaskMode(card, chosenImages, chosenAudios))
-        : undefined,
+      taskMode:
+        request.taskMode ?? inferWanTaskMode(card, chosenImages, chosenAudios),
     });
     setError("");
     setReviewOpen(true);
   };
 
   const openSubmissionReview = () => {
-    openReview(card.fields.videoPrompt.value, imageInputs, audioInputs, {
-      document,
-      shotId: card.id,
-      duration: Number(card.fields.duration.value || "5"),
-      resolution:
-        card.fields.resolution.value.trim() || videoWorkflow.defaultResolution,
-      seedOverride,
-      regeneration: false,
-    });
+    openReview(
+      card.fields.videoPrompt.value,
+      reviewAllImageInputs,
+      reviewAllAudioInputs,
+      {
+        document,
+        shotId: card.id,
+        duration: Number(card.fields.duration.value || "5"),
+        resolution:
+          card.fields.resolution.value.trim() ||
+          videoWorkflow.defaultResolution,
+        seedOverride,
+        regeneration: false,
+      },
+    );
   };
 
   const openRegenerationReview = (record: GenerationRecord) => {
     const selected = regenerationSelections(
-      imageInputs,
-      audioInputs,
+      reviewAllImageInputs,
+      reviewAllAudioInputs,
       record,
       promptDialect,
     );
     openReview(
       record.prompt,
-      imageInputs,
-      audioInputs,
+      reviewAllImageInputs,
+      reviewAllAudioInputs,
       {
         document: record.document,
         shotId: record.shotId,
@@ -533,7 +592,9 @@ export default function GenerationPanel({
             key={`${project.handle}:${document}:${card.id}`}
             value={card.fields.videoPrompt.value}
             disabled={
-              busy || promptReadonly || Boolean(card.fields.videoPrompt.ambiguous)
+              busy ||
+              promptReadonly ||
+              Boolean(card.fields.videoPrompt.ambiguous)
             }
             save={savePrompt}
           />
@@ -568,7 +629,10 @@ export default function GenerationPanel({
           <div className="generation-section-title">
             <span>{ui.generation.referenceImages}</span>
             <small>
-              {imageInputs.length}/{videoWorkflow.maxImages}
+              {ui.generation.assetCount(
+                imageInputs.length,
+                videoWorkflow.maxImages,
+              )}
             </small>
           </div>
           <div className="generation-thumbs">
@@ -596,7 +660,10 @@ export default function GenerationPanel({
               <div className="generation-section-title audio-title">
                 <span>{ui.generation.referenceAudios}</span>
                 <small>
-                  {audioInputs.length}/{videoWorkflow.maxAudios}
+                  {ui.generation.assetCount(
+                    audioInputs.length,
+                    videoWorkflow.maxAudios,
+                  )}
                 </small>
               </div>
               <div className="generation-thumbs">
@@ -985,6 +1052,11 @@ export default function GenerationPanel({
                     )
                   }
                 >
+                  {durationOutOfRange && (
+                    <option value={String(reviewRequest.duration)} disabled>
+                      {ui.generation.chooseReviewDuration}
+                    </option>
+                  )}
                   {reviewOptions.supportsAutoDuration && (
                     <option value="-1">{ui.generation.autoDuration}</option>
                   )}
@@ -1072,6 +1144,19 @@ export default function GenerationPanel({
                 </label>
               )}
             </div>
+            <p className="generation-review-limits">
+              {ui.generation.routeLimitsSummary(
+                reviewOptions.minDuration,
+                reviewOptions.maxDuration,
+                reviewOptions.supportsAutoDuration,
+                effectiveWanTaskMode === "first_frame"
+                  ? 2
+                  : reviewOptions.maxImages,
+                effectiveWanTaskMode === "first_frame"
+                  ? 0
+                  : reviewOptions.maxAudios,
+              )}
+            </p>
             <div className="generation-review-layout">
               <div className="generation-review-assets">
                 <div className="generation-review-heading">
@@ -1086,6 +1171,12 @@ export default function GenerationPanel({
                     const nextSlot = reviewImages
                       .slice(0, index + 1)
                       .filter(Boolean).length;
+                    const sourceTag = sourceReferenceTag(
+                      item,
+                      "Picture",
+                      index,
+                      promptDialect,
+                    );
                     return (
                       <div
                         className={`generation-review-asset${selected ? " selected" : ""}`}
@@ -1110,9 +1201,7 @@ export default function GenerationPanel({
                           document={document}
                           item={{
                             ...item,
-                            label: isAtTagModel
-                              ? `@图${index + 1}`
-                              : `图 ${index + 1}`,
+                            label: isAtTagModel ? sourceTag : `图 ${index + 1}`,
                           }}
                           refreshKey={refreshKey}
                           onOpen={() => setPreview(item)}
@@ -1128,15 +1217,17 @@ export default function GenerationPanel({
                               ? ui.generation.firstFrameLocked
                               : selected
                                 ? isAtTagModel
-                                  ? ui.generation.wanRenumberedPicture(
-                                      index + 1,
-                                      nextSlot,
+                                  ? ui.generation.renumberedTag(
+                                      sourceTag,
+                                      `@图${nextSlot}`,
                                     )
                                   : ui.generation.renumberedPicture(
                                       index + 1,
                                       nextSlot,
                                     )
-                                : ui.generation.notSubmitted}
+                                : isAtTagModel
+                                  ? `${sourceTag} · ${ui.generation.notSubmitted}`
+                                  : ui.generation.notSubmitted}
                           </small>
                         </div>
                       </div>
@@ -1157,6 +1248,12 @@ export default function GenerationPanel({
                         const nextSlot = reviewAudios
                           .slice(0, index + 1)
                           .filter(Boolean).length;
+                        const sourceTag = sourceReferenceTag(
+                          item,
+                          "Audio",
+                          index,
+                          promptDialect,
+                        );
                         return (
                           <div
                             className={`generation-review-asset${selected ? " selected" : ""}`}
@@ -1177,7 +1274,7 @@ export default function GenerationPanel({
                               item={{
                                 ...item,
                                 label: isAtTagModel
-                                  ? `@音频${index + 1}`
+                                  ? sourceTag
                                   : `音 ${index + 1}`,
                               }}
                               refreshKey={refreshKey}
@@ -1190,15 +1287,17 @@ export default function GenerationPanel({
                               <small>
                                 {selected
                                   ? isAtTagModel
-                                    ? ui.generation.wanRenumberedAudio(
-                                        index + 1,
-                                        nextSlot,
+                                    ? ui.generation.renumberedTag(
+                                        sourceTag,
+                                        `@音频${nextSlot}`,
                                       )
                                     : ui.generation.renumberedAudio(
                                         index + 1,
                                         nextSlot,
                                       )
-                                  : ui.generation.notSubmitted}
+                                  : isAtTagModel
+                                    ? `${sourceTag} · ${ui.generation.notSubmitted}`
+                                    : ui.generation.notSubmitted}
                               </small>
                             </div>
                           </div>
@@ -1219,10 +1318,43 @@ export default function GenerationPanel({
                   spellCheck={false}
                   onChange={(event) => setReviewPrompt(event.target.value)}
                 />
-                {(!!reviewIssues.length || xiaoyunque1080pMismatch) && (
+                {(!!reviewIssues.length ||
+                  xiaoyunque1080pMismatch ||
+                  exceedsMaxImages ||
+                  exceedsMaxAudios ||
+                  seedance20AudioOnly ||
+                  durationOutOfRange) && (
                   <div className="generation-review-warnings" role="alert">
                     {xiaoyunque1080pMismatch && (
                       <p>{ui.apiProfiles.xiaoyunque1080pWarning}</p>
+                    )}
+                    {exceedsMaxImages && (
+                      <p>
+                        {ui.generation.exceedsMaxImages(
+                          selectedImageCount,
+                          reviewOptions.maxImages,
+                        )}
+                      </p>
+                    )}
+                    {exceedsMaxAudios && (
+                      <p>
+                        {ui.generation.exceedsMaxAudios(
+                          selectedAudioCount,
+                          reviewOptions.maxAudios,
+                        )}
+                      </p>
+                    )}
+                    {seedance20AudioOnly && (
+                      <p>{ui.generation.seedance20AudioOnlyWarning}</p>
+                    )}
+                    {durationOutOfRange && (
+                      <p>
+                        {ui.generation.durationOutOfRange(
+                          reviewOptions.minDuration,
+                          reviewOptions.maxDuration,
+                          reviewOptions.supportsAutoDuration,
+                        )}
+                      </p>
                     )}
                     {reviewIssues.map((issue) => (
                       <p key={`${issue.kind}-${issue.tag}`}>
@@ -1257,6 +1389,11 @@ export default function GenerationPanel({
                   !reviewResolution ||
                   !reviewPrompt.trim() ||
                   (reviewOptions.requiresImage && selectedImageCount < 1) ||
+                  exceedsMaxImages ||
+                  exceedsMaxAudios ||
+                  seedance20AudioOnly ||
+                  xiaoyunque1080pMismatch ||
+                  durationOutOfRange ||
                   reviewIssues.length > 0
                 }
                 onClick={() => void submit()}

@@ -611,7 +611,7 @@ fn shot_discard_flags_do_not_rewrite_markdown() {
 }
 
 #[test]
-fn creates_wan_project_rejects_seedance_and_locks_project_model() {
+fn creates_wan_and_seedance_projects_and_locks_project_model() {
     let temp = workspace();
     let root = root(&temp);
     let voices = voice_library(&root);
@@ -629,10 +629,24 @@ fn creates_wan_project_rejects_seedance_and_locks_project_model() {
     assert!(sd_warning.is_none());
     assert_eq!(sd_meta.video_model, "seedance");
     let sd_agents = fs::read_to_string(seedance.join("AGENTS.md")).unwrap();
-    assert!(sd_agents.contains("Seedance"));
-    assert!(sd_agents.contains("创建项目后已固定，不可修改"));
+    assert!(sd_agents.contains("Seedance 2.0"));
+    assert!(sd_agents.contains("Seedance 2.5"));
+    assert!(sd_agents.contains("seedance2.0_vision"));
+    assert!(sd_agents.contains("first_frame"));
+    assert!(sd_agents.contains("last_frame"));
     assert!(sd_agents.contains("@图1"));
+    assert!(sd_agents.contains("@图片1"));
+    assert!(sd_agents.contains("@音频1"));
+    assert!(sd_agents.contains("交付前自检清单"));
+    assert!(sd_agents.contains("创建项目后已固定，不可修改"));
     assert!(sd_agents.contains("秦墨"));
+    assert!(sd_agents.contains("王宫大殿"));
+    assert!(sd_agents.contains("````markdown\n## S0001"));
+    assert!(sd_agents.contains("\n```text\n以 @图1 为首帧"));
+    assert!(sd_agents.contains("| 角色ID | 名称 | 角色图 | 音色文件 |"));
+    assert!(sd_agents.contains("| 素材ID | 名称 | 类型 | 文件 |"));
+    assert!(sd_agents.contains("镜号 | 角色ID | 角色名称 | 台词"));
+    assert!(!sd_agents.contains("AutoDL"));
     assert!(configure_project_with_model(&seedance, None, &voices, Some("wan")).is_err());
 
     // Create a Wan (Qianwen HappyWan) project.
@@ -645,6 +659,7 @@ fn creates_wan_project_rejects_seedance_and_locks_project_model() {
 
     let agents = fs::read_to_string(wan.join("AGENTS.md")).unwrap();
     assert!(agents.contains("千问 HappyWan"));
+    assert!(agents.contains("小云雀"));
     assert!(agents.contains("创建项目后已固定，不可修改"));
     assert!(agents.contains("@图1"));
     assert!(agents.contains("@音频1"));

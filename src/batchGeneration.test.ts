@@ -39,6 +39,58 @@ const fixture = () =>
 afterEach(() => vi.restoreAllMocks());
 
 describe("batch generation candidates", () => {
+  it("uses all explicit Seedance mappings and validates them against the selected route", async () => {
+    const board = fixture();
+    const shot = board.cards[0];
+    shot.fields.videoPrompt.value = "以 @图片1 为首帧，沿用 @图片12 的道具。";
+    shot.fields.duration.value = "8";
+    shot.videoInputs = Array.from({ length: 10 }, (_, index) => ({
+      param: `reference_image_${index + 1}`,
+      tag: `@图片${index === 9 ? 12 : index + 1}`,
+      reference: `image-${index + 1}.png`,
+      kind: "image",
+    }));
+    const mini = xiaoyunqueApiProfile(
+      "mini",
+      XIAOYUNQUE_PRESETS.find(
+        (preset) => preset.model === "Seedance_2.0_mini",
+      )!,
+    );
+    const v25 = xiaoyunqueApiProfile(
+      "v25",
+      XIAOYUNQUE_PRESETS.find((preset) => preset.model === "Seedance_2.5")!,
+    );
+    const configuration = { ...settings, profiles: [mini, v25] };
+    vi.spyOn(api, "generationVideoSources").mockResolvedValue([]);
+    vi.spyOn(api, "media").mockImplementation(
+      async (_handle, _document, ref) =>
+        ({ exists: ref.endsWith(".png") }) as Awaited<
+          ReturnType<typeof api.media>
+        >,
+    );
+    const [smaller] = await batchGenerationCandidates(
+      "fixture",
+      "01 测试.md",
+      board,
+      configuration,
+      "seedance",
+      mini.id,
+    );
+    const [larger] = await batchGenerationCandidates(
+      "fixture",
+      "01 测试.md",
+      board,
+      configuration,
+      "seedance",
+      v25.id,
+    );
+    expect(smaller.missing).toEqual([ui.generation.exceedsMaxImages(10, 9)]);
+    expect(larger.missing).toEqual([]);
+    expect(larger.imageRefs.at(-1)).toBe("image-10.png");
+    expect(larger.prompt).toBe("以 @图1 为首帧，沿用 @图10 的道具。");
+    expect(shot.fields.videoPrompt.value).toContain("@图片12");
+  });
+
   it("keeps every shot, including missing frames and existing videos; ignores planned filenames", async () => {
     const board = fixture();
     const first = board.cards[0];
@@ -370,7 +422,9 @@ describe("batch generation candidates", () => {
     expect(rows[1].missing).toContain(
       ui.generation.invalidRangeDuration(2, 45, true),
     );
-    expect(rows[1].missing).toContain(`${ui.batch.missingPromptReference} @图2`);
+    expect(rows[1].missing).toContain(
+      `${ui.batch.missingPromptReference} @图2`,
+    );
   });
 
   it("supports overriding the batch route across platforms within the same model family", async () => {

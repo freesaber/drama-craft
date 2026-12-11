@@ -282,10 +282,31 @@ export const ui = {
         : `视频时长须为 ${min}—${max} 秒的整数`,
     invalidSeed: "随机种子须为安全整数",
     wanTaskMode: "生成模式",
-    wanModeFirstFrame: "首帧生视频（first_frame）",
+    wanModeFirstFrame: "首尾帧生视频（first_frame）",
     wanModeReference: "参考生视频（reference）",
     wanFirstFrameHint:
-      "首帧模式仅支持 1 张首帧图且不能混用其他参考图或音频；多图或带音色参考时自动使用参考模式。",
+      "首尾帧模式支持 1—2 张图像（首帧或首帧+尾帧）且不含参考音频；多图或带音色参考时自动使用参考模式。",
+    routeLimitsSummary: (
+      min: number,
+      max: number,
+      allowAuto: boolean,
+      maxImages: number,
+      maxAudios: number,
+    ) =>
+      `当前路由：时长 ${min}—${max} 秒${allowAuto ? "（或智能 -1）" : ""}${Number.isFinite(maxImages) ? ` · 最多 ${maxImages} 图 / ${maxAudios} 段音频` : ""}`,
+    exceedsMaxImages: (selected: number, max: number) =>
+      `已选 ${selected} 张参考图，超出当前路由上限（最多 ${max} 张），请取消多余图片或切换模型路由。`,
+    exceedsMaxAudios: (selected: number, max: number) =>
+      `已选 ${selected} 段参考音频，超出当前路由上限（最多 ${max} 段），请取消多余音频或切换模型路由。`,
+    seedance20AudioOnlyWarning:
+      "Seedance 2.0 不支持仅传音频生成，请至少勾选 1 张参考图或取消音频。",
+    durationOutOfRange: (min: number, max: number, allowAuto: boolean) =>
+      allowAuto
+        ? `当前所选时长不在该路由支持的范围（${min}—${max} 秒或智能 -1）内。`
+        : `当前所选时长不在该路由支持的范围（${min}—${max} 秒）内。`,
+    assetCount: (count: number, max: number) =>
+      Number.isFinite(max) ? `${count}/${max}` : String(count),
+    chooseReviewDuration: "请选择此路由支持的时长",
     referenceImages: "参考图片",
     referenceAudios: "参考音频",
     reviewTitle: "确认本次视频生成",
@@ -311,10 +332,8 @@ export const ui = {
         : `Picture ${before} → Picture ${after}`,
     renumberedAudio: (before: number, after: number) =>
       before === after ? `Audio ${after}` : `Audio ${before} → Audio ${after}`,
-    wanRenumberedPicture: (before: number, after: number) =>
-      before === after ? `@图${after}` : `@图${before} → @图${after}`,
-    wanRenumberedAudio: (before: number, after: number) =>
-      before === after ? `@音频${after}` : `@音频${before} → @音频${after}`,
+    renumberedTag: (source: string, submitted: string) =>
+      source === submitted ? source : `${source} → ${submitted}`,
     notSubmitted: "本次不提交",
     cancelledReference: (tag: string) =>
       `${tag} 已取消，但提示词正文仍引用它；请删除或改写右侧标记后再提交。`,

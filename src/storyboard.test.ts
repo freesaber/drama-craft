@@ -340,4 +340,63 @@ describe("source patches", () => {
     expect(board.cards[0].fields.duration.value).toBe("12");
     expect(board.cards[0].fields.resolution.value).toBe("720P横(16:9)");
   });
+
+  it("parses Seedance @图片N, first_frame/last_frame ordering, and image_N/audio_N rows", () => {
+    const firstLastSource = [
+      "## S0001 首尾过渡",
+      "",
+      "### 视频生成",
+      "",
+      "| API参数 | 提示词标签 | 上传素材 |",
+      "|---|---|---|",
+      "| `last_frame` | `@图片2` | `0001 尾帧_S0001.png` |",
+      "| `first_frame` | `@图片1` | `0001 首帧_S0001.png` |",
+    ].join("\n");
+    expect(parseStoryboard(firstLastSource).cards[0].videoInputs).toEqual([
+      {
+        param: "first_frame",
+        tag: "@图片1",
+        reference: "0001 首帧_S0001.png",
+        kind: "image",
+      },
+      {
+        param: "last_frame",
+        tag: "@图片2",
+        reference: "0001 尾帧_S0001.png",
+        kind: "image",
+      },
+    ]);
+
+    const numberedSource = [
+      "## S0002 多模态",
+      "",
+      "### 视频生成",
+      "",
+      "| API参数 | 提示词标签 | 上传素材 |",
+      "|---|---|---|",
+      "| `audio_1` | `@音频1` | `F:/voices/a.mp3` |",
+      "| `image_2` | `@图片2` | `0001 素材_秦墨.png` |",
+      "| `image_1` | `@图片1` | `0001 首帧_S0002.png` |",
+    ].join("\n");
+    expect(parseStoryboard(numberedSource).cards[0].videoInputs).toEqual([
+      {
+        param: "image_1",
+        tag: "@图片1",
+        reference: "0001 首帧_S0002.png",
+        kind: "image",
+      },
+      {
+        param: "image_2",
+        tag: "@图片2",
+        reference: "0001 素材_秦墨.png",
+        kind: "image",
+      },
+      {
+        param: "audio_1",
+        tag: "@音频1",
+        reference: "F:/voices/a.mp3",
+        kind: "audio",
+      },
+    ]);
+  });
 });

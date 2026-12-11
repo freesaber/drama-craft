@@ -12,7 +12,7 @@
 
 首页的项目表格支持按名称或路径搜索。点击项目名称进入工作台，或在工具栏点击「打开项目目录」载入已有项目。
 
-在首页工具栏点击「创建项目」，选择父目录、填写项目名称并选择**视频模型类型**（当前支持 `H3（MiniMax H3 · AutoDL）` 与 `Wan（千问 HappyWan）`，`Seedance` 暂不支持）。视频模型类型在创建项目后即固定不可更改，项目生成的 `AGENTS.md`、`剧本大纲.md`、`全剧人物与对白.md` 与「视频 API」设置会自动适配所选模型。创建成功后会记住父目录、角色目录和声音目录，下次新建自动填入。声音目录首次使用客户端内置样本，也可选择自己的目录；下方始终显示内置声音的默认路径，可点击「恢复默认」找回。角色目录可留空，已有角色图时用角色名命名文件。
+在首页工具栏点击「创建项目」，选择父目录、填写项目名称，再选 **H3（MiniMax H3）**、**Wan（HappyWan / Wan 3.0）** 或 **Seedance（2.0 / 2.5）**。模型族在创建时固定，决定项目生成的 `AGENTS.md`、`剧本大纲.md`、`全剧人物与对白.md` 和提示词写法。生成时可另选兼容的模型路由。创建成功后会记住父目录、角色目录和声音目录，下次新建自动填入。声音目录首次使用客户端内置样本，也可选择自己的目录，点击「恢复默认」可找回内置路径。角色目录可留空，已有角色图时用角色名命名文件。
 
 ![项目首页的创建项目入口，以及父目录、项目名称和确认按钮](resources/readme/01-create-project.png)
 
@@ -95,32 +95,24 @@ Codex 写入文件后，回到剧匠点「刷新」，从左侧打开《剧本�
 
 ### 5. 配置视频与音频 API
 
-进入项目后，右上角「视频 API」会自动锁定到当前项目创建时选定的平台类型，不会跨平台混用：
+在项目右上角打开「视频 API」。在「平台账号」中选择平台与计费域，填一次密钥。在「模型配置」中选择所属账号和模型预设，勾选适用的项目模型族并设置默认项。同一账号下的路由共享密钥，单镜和批量生成可在兼容路由中选择。
 
-#### H3 项目（AutoDL Art）
+| 模型族 | 内置平台与模型路由示例 |
+| --- | --- |
+| H3 | AutoDL ComfyUI 的 `minimax_h3_*` 工作流，小云雀 `MiniMax-H3` / `MiniMax-H3-Max` |
+| Wan | 千问 `happywan` / `happywan-prime` / `wan3.0-video` / `wan3.0-video-prime`，小云雀 `wan3.0` |
+| Seedance | 小云雀 `Seedance_2.5`、`seedance2.0_vision` 及其他 Seedance 2.0 预设 |
 
-剧匠通过 AutoDL Art 的 ComfyUI API 生成 H3 视频和配音。首次使用前，请先登录 AutoDL Art。
+AutoDL 使用 ComfyUI 令牌。[AutoDL 工作流列表](https://autodl.art/large-model/comfyui) · [AutoDL 令牌管理](https://autodl.art/large-model/tokens)
 
-- 查看可用工作流，点开对应条目可查看工作流 ID 和接口参数。[AutoDL Art ComfyUI 工作流列表](https://autodl.art/large-model/comfyui)
-- 点击「创建新令牌」，分组选择 `ComfyUI`，创建后复制密钥。回到剧匠，在对应 API 配置的「API Token（Authorization 请求头）」中直接粘贴密钥。[AutoDL Art 令牌管理](https://autodl.art/large-model/tokens)
-
-在 H3 项目右上角点击「视频 API」→「新增 API 配置」，在「从 AutoDL 模型添加」中选择预设。预设会填入提交和查询地址。填入令牌并点「保存」，回到列表选中要使用的默认配置，再点「确定」。
-
-#### Wan 项目（千问 AI 平台 HappyWan）
-
-Wan 项目对接千问 AI 平台的 `happywan`（标准版）与 `happywan-prime`（优速版）异步视频生成接口：
-
-- 在千问 AI 平台获取 API Key：按量付费 Key（通常为 `sk-ws-...`）搭配 `maas.qianwenaiapi.com`；Token Plan 套餐 Key（`sk-sp-...`）搭配 `token-plan.maas.qianwenaiapi.com`，两者须匹配使用。业务空间随 API Key 自动绑定。
-- 在 Wan 项目右上角点击「视频 API」→「新增 API 配置」，在「从千问 HappyWan 预设添加」中选择对应计费方式与模型，填入 API Key（无需手写 `Bearer `，客户端自动补全），按需勾选是否生成音轨（`audio`）和水印（`watermark`），保存并设为默认即可。
-
-![项目右上角的视频和音频 API 入口，以及视频 API 预设、令牌和保存按钮](resources/readme/04-api-setup.png)
+千问按量付费 `sk-ws-...` 与 Token Plan `sk-sp-...` 须选对应计费域。小云雀使用 Access Key，可在平台账号列表查询积分余额。视频平台适配器已通过本地模拟服务测试，真实账号提交、下载和音色效果尚待实测。[模型接入与验证状态](doc/06-模型接入与生成任务设计.md)
 
 需要独立配音时，在右上角「音频 API」中新增 IndexTTS2 配置，填入 AutoDL 的 ComfyUI 令牌，保存并设为默认。再通过「批量音频」按角色生成台词音频，供后期编排。
 
 ### 6. 生成视频
 
 1. 打开分集，在故事板中检查首帧、参考素材、视频提示词和参数，点击分镜卡片上的「生成视频」。
-2. 在确认窗口核对本次使用的 API、时长、分辨率、参考素材和提示词，点击「确认提交」。
+2. 在确认窗口核对本次路由、时长、分辨率、参考素材和提示词。Wan 与 Seedance 的 `@图N`、`@图片N` 和 `@音频N` 会按本次勾选结果显示提交编号。核对后点击「确认提交」。
 
    ![视频生成确认窗口中的 API、首帧参考图和确认提交按钮](resources/readme/05-video-review.png)
 

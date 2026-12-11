@@ -901,6 +901,20 @@ export function isRouteReady(profile: ApiProfile): boolean {
   return true;
 }
 
+export function isXiaoyunqueSeedance20(
+  options: Pick<VideoApiOptions, "platformType" | "model">,
+): boolean {
+  return (
+    options.platformType === "xiaoyunque" &&
+    [
+      "seedance2.0_vision",
+      "seedance2.0_fast_vision",
+      "seedance_2.0_mini",
+      "seedance_2.0_mini_lite",
+    ].includes(options.model.trim().toLowerCase())
+  );
+}
+
 export function optionsFromProfile(
   profile: ApiProfile | undefined,
   promptDialect: ProjectVideoModel = "h3",
@@ -941,6 +955,7 @@ export function optionsFromProfile(
 
   if (platformType === "xiaoyunque") {
     const isSeedance25 = lowerModel === "seedance_2.5";
+    const isSeedance20 = isXiaoyunqueSeedance20({ platformType, model });
     const isWan30 = lowerModel.startsWith("wan3.0");
     return {
       platformType: "xiaoyunque",
@@ -952,8 +967,8 @@ export function optionsFromProfile(
         resolutions[0] ??
         FALLBACK_XIAOYUNQUE_OPTIONS.defaultResolution,
       defaultSeed: "",
-      maxImages: isSeedance25 ? 30 : 9,
-      maxAudios: isSeedance25 ? 10 : 3,
+      maxImages: isSeedance25 ? 30 : isSeedance20 ? 9 : Infinity,
+      maxAudios: isSeedance25 ? 10 : isSeedance20 ? 3 : Infinity,
       minDuration: 2,
       maxDuration: isSeedance25 || isWan30 ? 30 : 15,
       supportsSeed: false,

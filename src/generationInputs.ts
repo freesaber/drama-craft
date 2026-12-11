@@ -5,7 +5,10 @@ import type {
   ShotCard,
   WanTaskMode,
 } from "./types";
-import { matchConfiguredResolution, type VideoApiOptions } from "./videoWorkflows";
+import {
+  matchConfiguredResolution,
+  type VideoApiOptions,
+} from "./videoWorkflows";
 
 export type InputAsset = { reference: string; label: string };
 export type PromptDialectOrPlatform = ApiPlatformType | ProjectVideoModel;
@@ -63,7 +66,8 @@ export function inferWanTaskMode(
 ): WanTaskMode {
   if (audioCount === 0 && imageCount >= 1 && imageCount <= 2) {
     if (
-      card.videoInputs.some((item) =>
+      card.videoInputs.some((item) => /^first_frame$/i.test(item.param)) &&
+      card.videoInputs.every((item) =>
         /^(?:first_frame|last_frame)$/i.test(item.param),
       )
     ) {
@@ -72,11 +76,7 @@ export function inferWanTaskMode(
     if (imageCount === 2) {
       return "reference";
     }
-    if (
-      card.videoInputs.some((item) =>
-        /^reference_image(?:_\d+)?$/i.test(item.param),
-      )
-    ) {
+    if (card.videoInputs.some((item) => item.kind === "image")) {
       return "reference";
     }
     if (/@图片?\s*1(?![0-9])/.test(card.fields.videoPrompt.value)) {
@@ -150,13 +150,21 @@ function sourceSlot(
   dialect: PromptDialectOrPlatform,
 ) {
   if (isAtTagDialect(dialect)) {
-    const pattern =
-      kind === "Picture" ? /@?图片?\s*(\d+)/ : /@?音频\s*(\d+)/;
+    const pattern = kind === "Picture" ? /@?图片?\s*(\d+)/ : /@?音频\s*(\d+)/;
     const match = pattern.exec(item.label);
     return match ? Number(match[1]) : index + 1;
   }
   const match = new RegExp(`${kind}\\s*(\\d+)`, "i").exec(item.label);
   return match ? Number(match[1]) : index + 1;
+}
+
+export function sourceReferenceTag(
+  item: InputAsset,
+  kind: "Picture" | "Audio",
+  index: number,
+  dialect: PromptDialectOrPlatform,
+): string {
+  return formatTag(kind, sourceSlot(item, kind, index, dialect), dialect);
 }
 
 function tagPattern(
@@ -209,6 +217,21 @@ function prepareReferences(
     placeholder: `\uE000${kind}-${index}\uE001`,
   }));
   let nextPrompt = prompt;
+  if (isAtTagDialect(dialect)) {
+    const slots = new Map<number, number>();
+    for (const { oldSlot } of entries) {
+      slots.set(oldSlot, (slots.get(oldSlot) ?? 0) + 1);
+    }
+    const label = kind === "Picture" ? "图" : "音频";
+    const tags = kind === "Picture" ? /@图片?\s*(\d+)/g : /@音频\s*(\d+)/g;
+    // An unbound source tag must not acquire a different asset after renumbering.
+    nextPrompt = nextPrompt.replace(tags, (_tag, number: string) => {
+      const slot = Number(number);
+      return slot > 0 && slots.get(slot) === 1
+        ? formatTag(kind, slot, dialect)
+        : `⟦未匹配 ${label} ${number}⟧`;
+    });
+  }
 
   for (const entry of entries.filter((item) => item.selected)) {
     nextPrompt = nextPrompt.replace(
@@ -286,12 +309,14 @@ export function generationPromptIssues(
   const issues: GenerationPromptIssue[] = [];
   const seen = new Set<string>();
   if (isAtTagDialect(dialect)) {
-    for (const match of prompt.matchAll(/⟦已取消 (图|音频) (\d+)⟧/g)) {
-      const tag = `@${match[1]}${match[2]}`;
-      const key = `cancelled:${tag}`;
+    for (const match of prompt.matchAll(/⟦(已取消|未匹配) (图|音频) (\d+)⟧/g)) {
+      const tag = `@${match[2]}${match[3]}`;
+      const kind =
+        match[1] === "已取消" ? "cancelled-reference" : "missing-reference";
+      const key = `${kind}:${tag}`;
       if (!seen.has(key)) {
         seen.add(key);
-        issues.push({ tag, kind: "cancelled-reference" });
+        issues.push({ tag, kind });
       }
     }
     for (const match of prompt.matchAll(/@(图片?|音频)\s*(\d+)(?![0-9])/g)) {
@@ -300,7 +325,7 @@ export function generationPromptIssues(
       const count = isImage ? imageCount : audioCount;
       if (slot >= 1 && slot <= count) continue;
       const tag = isImage ? `@图${slot}` : `@音频${slot}`;
-      const key = `missing:${tag}`;
+      const key = `missing-reference:${tag}`;
       if (!seen.has(key)) {
         seen.add(key);
         issues.push({ tag, kind: "missing-reference" });
@@ -365,7 +390,9 @@ export function shotImageInputs(
           const wanMatch = /@?图片?\s*(\d+)/.exec(item.tag);
           return {
             reference: item.reference,
-            label: wanMatch ? `@图${wanMatch[1]}` : item.tag || `@图${index + 1}`,
+            label: wanMatch
+              ? `@图${wanMatch[1]}`
+              : item.tag || `@图${index + 1}`,
           };
         }
         return {
