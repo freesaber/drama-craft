@@ -298,4 +298,46 @@ describe("source patches", () => {
       fieldPatch(board, board.cards[0].references[0].field, "new.png"),
     ).toThrow();
   });
+  it("parses HappyWan reference_image, first_frame and reference_audio rows in document order", () => {
+    const source = [
+      "## S0001 测试",
+      "",
+      "### 视频生成",
+      "",
+      "| API参数 | 提示词标签 | 上传素材 |",
+      "|---|---|---|",
+      "| `reference_image` | `@图1` | `0001 首帧_S0001.png` |",
+      "| `reference_image` | `@图2` | `0001 素材_秦墨.png` |",
+      "| `reference_audio` | `@音频1` | `F:/voices/a.wav` |",
+      "",
+      "**视频提示词｜duration=12，resolution=720P横(16:9)**",
+      "",
+      "```text",
+      "以 @图1 作为首帧。",
+      "```",
+    ].join("\n");
+    const board = parseStoryboard(source);
+    expect(board.cards[0].videoInputs).toEqual([
+      {
+        param: "reference_image",
+        tag: "@图1",
+        reference: "0001 首帧_S0001.png",
+        kind: "image",
+      },
+      {
+        param: "reference_image",
+        tag: "@图2",
+        reference: "0001 素材_秦墨.png",
+        kind: "image",
+      },
+      {
+        param: "reference_audio",
+        tag: "@音频1",
+        reference: "F:/voices/a.wav",
+        kind: "audio",
+      },
+    ]);
+    expect(board.cards[0].fields.duration.value).toBe("12");
+    expect(board.cards[0].fields.resolution.value).toBe("720P横(16:9)");
+  });
 });

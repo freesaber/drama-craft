@@ -18,16 +18,23 @@ import type {
   Project,
   Recent,
   Snapshot,
+  SupportedVideoModel,
 } from "./types";
 import { ui } from "./i18n";
 export const desktop = isTauri();
 export const api = {
   inspect: (path: string) => invoke<Candidate[]>("inspect_directory", { path }),
-  open: (path: string, characterDirectory?: string, voiceDirectory?: string) =>
+  open: (
+    path: string,
+    characterDirectory?: string,
+    voiceDirectory?: string,
+    videoModel?: SupportedVideoModel,
+  ) =>
     invoke<Project>("open_project", {
       path,
       characterDirectory,
       voiceDirectory,
+      videoModel,
     }),
   close: (handle: string) => invoke<void>("close_project", { handle }),
   create: (
@@ -35,12 +42,14 @@ export const api = {
     name: string,
     characterDirectory: string | undefined,
     voiceDirectory: string,
+    videoModel?: SupportedVideoModel,
   ) =>
     invoke<Project>("create_project", {
       parent,
       name,
       characterDirectory,
       voiceDirectory,
+      videoModel,
     }),
   scan: (handle: string) =>
     invoke<{ documents: DocumentEntry[]; warnings: string[] }>("scan_project", {

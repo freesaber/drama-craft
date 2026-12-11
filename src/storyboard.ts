@@ -344,7 +344,9 @@ export function parseStoryboard(source: string): Storyboard {
         }
       }
     }
-    const videoInputs: ShotCard["videoInputs"] = [];
+    const videoInputsRaw: (ShotCard["videoInputs"][number] & {
+      order: number;
+    })[] = [];
     const videoInputKeys = new Set<string>();
     const cellPlain = (cell?: Node) => (cell ? plain(cell).trim() : "");
     const cellReference = (cell?: Node) => {
@@ -375,26 +377,40 @@ export function parseStoryboard(source: string): Storyboard {
           const param = cellPlain(cells[0]);
           const tag = cellPlain(cells[1]);
           const reference = cellReference(cells[2]);
-          const kind = /^ref_image_\d+$/i.test(param)
-            ? "image"
-            : /^ref_audio_\d+$/i.test(param)
-              ? "audio"
-              : null;
+          const kind =
+            /^(?:ref_image_\d+|reference_image(?:_\d+)?|first_frame|last_frame)$/i.test(
+              param,
+            )
+              ? "image"
+              : /^(?:ref_audio_\d+|reference_audio(?:_\d+)?)$/i.test(param)
+                ? "audio"
+                : null;
           if (!kind || !reference) continue;
           const key = `${kind}:${param}:${reference}`;
           if (videoInputKeys.has(key)) continue;
           videoInputKeys.add(key);
-          videoInputs.push({ param, tag, reference, kind });
+          videoInputsRaw.push({
+            param,
+            tag,
+            reference,
+            kind,
+            order: videoInputsRaw.length,
+          });
         }
       }
     }
-    videoInputs.sort((a, b) => {
-      const rank = (item: ShotCard["videoInputs"][number]) => {
-        const match = /(\d+)$/.exec(item.param);
-        return (item.kind === "audio" ? 1000 : 0) + Number(match?.[1] ?? 0);
-      };
-      return rank(a) - rank(b);
+    videoInputsRaw.sort((a, b) => {
+      const kindOrder =
+        (a.kind === "audio" ? 1 : 0) - (b.kind === "audio" ? 1 : 0);
+      if (kindOrder !== 0) return kindOrder;
+      const aNum = /(\d+)$/.exec(a.param);
+      const bNum = /(\d+)$/.exec(b.param);
+      if (aNum && bNum) return Number(aNum[1]) - Number(bNum[1]);
+      return a.order - b.order;
     });
+    const videoInputs: ShotCard["videoInputs"] = videoInputsRaw.map(
+      ({ param, tag, reference, kind }) => ({ param, tag, reference, kind }),
+    );
     if (Object.values(fields).some((f) => f.ambiguous))
       localDiagnostics.push(ui.board.unmapped);
     const references: ShotCard["references"] = [];

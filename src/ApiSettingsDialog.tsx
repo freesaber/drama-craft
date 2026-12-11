@@ -1,21 +1,31 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
 import { ui } from "./i18n";
 import type {
+  ApiPlatformType,
   ApiProfile,
   AudioApiProfile,
   AudioSettings,
   GenerationSettings,
+  SupportedVideoModel,
 } from "./types";
 import {
   API_PLATFORM_TYPES,
   AUTODL_RESOLUTION_PRESETS,
+  HAPPYWAN_MODEL_OPTIONS,
+  QIANWEN_PRESETS,
+  activeProfileIdForPlatform,
   autodlApiProfile,
   compactResolutionsJson,
   emptyApiProfile,
   fillEmptyAutodlPreset,
   migrateGenerationSettings,
+  platformForProjectModel,
+  profilesForPlatform,
+  projectModelLabel,
+  qianwenApiProfile,
   type AutodlPreset,
+  type QianwenPreset,
 } from "./videoWorkflows";
 
 type ProfileList<Profile> = { profiles: Profile[]; activeProfileId: string };
@@ -30,20 +40,109 @@ interface DialogProps<Settings> {
   onSaved: (settings: Settings) => void;
 }
 
-const loadVideoSettings = async () =>
-  migrateGenerationSettings(await api.generationSettings());
+export function VideoApiDialog({
+  projectModel = "h3",
+  ...props
+}: DialogProps<GenerationSettings> & {
+  projectModel?: SupportedVideoModel;
+}) {
+  const lockedPlatform = platformForProjectModel(projectModel);
+  const fullSettingsRef = useRef<GenerationSettings | null>(null);
 
-export function VideoApiDialog(props: DialogProps<GenerationSettings>) {
+  const load = useCallback(async (): Promise<GenerationSettings> => {
+    const full = migrateGenerationSettings(await api.generationSettings());
+    fullSettingsRef.current = full;
+    return {
+      ...full,
+      profiles: profilesForPlatform(full, lockedPlatform),
+      activeProfileId: activeProfileIdForPlatform(full, lockedPlatform),
+    };
+  }, [lockedPlatform]);
+
+  const save = useCallback(
+    async (
+      scoped: GenerationSettings,
+      tokens: Record<string, string>,
+    ): Promise<GenerationSettings> => {
+      const base = fullSettingsRef.current ?? {
+        profiles: [],
+        activeProfileId: "",
+        activeProfileIds: {},
+        defaultResolution: scoped.defaultResolution,
+      };
+      const otherProfiles = base.profiles.filter(
+        (profile) => (profile.type || "autodl") !== lockedPlatform,
+      );
+      const mergedProfiles = [...otherProfiles, ...scoped.profiles];
+      const nextActiveIds: Record<string, string> = {
+        ...(base.activeProfileIds ?? {}),
+      };
+      if (scoped.activeProfileId) {
+        nextActiveIds[lockedPlatform] = scoped.activeProfileId;
+      } else {
+        delete nextActiveIds[lockedPlatform];
+      }
+      const nextActiveProfileId =
+        scoped.activeProfileId ||
+        (mergedProfiles.some((item) => item.id === base.activeProfileId)
+          ? base.activeProfileId
+          : (mergedProfiles[0]?.id ?? ""));
+      const saved = migrateGenerationSettings(
+        await api.setGenerationSettings(
+          {
+            ...scoped,
+            profiles: mergedProfiles,
+            activeProfileId: nextActiveProfileId,
+            activeProfileIds: nextActiveIds,
+          },
+          tokens,
+        ),
+      );
+      fullSettingsRef.current = saved;
+      return {
+        ...saved,
+        profiles: profilesForPlatform(saved, lockedPlatform),
+        activeProfileId: activeProfileIdForPlatform(saved, lockedPlatform),
+      };
+    },
+    [lockedPlatform],
+  );
+
+  const handleSaved = useCallback(
+    (_scoped: GenerationSettings) => {
+      if (fullSettingsRef.current) props.onSaved(fullSettingsRef.current);
+    },
+    [props],
+  );
+
+  const create = useCallback(
+    (id: string, name: string) => emptyApiProfile(id, name, lockedPlatform),
+    [lockedPlatform],
+  );
+
   return (
     <ApiSettingsDialog<ApiProfile, GenerationSettings>
-      {...props}
+      busy={props.busy}
+      onClose={props.onClose}
+      onSaved={handleSaved}
       title={ui.generation.apiSettings}
-      submitHint={ui.generation.submitUrlHint}
-      load={loadVideoSettings}
-      save={api.setGenerationSettings}
+      lockedNotice={ui.videoModelLockedHint(projectModelLabel(projectModel))}
+      lockedPlatform={lockedPlatform}
+      submitHint={
+        lockedPlatform === "qianwen"
+          ? ui.generation.qianwenSubmitHint
+          : ui.generation.submitUrlHint
+      }
+      load={load}
+      save={save}
       readToken={api.generationAuthorization}
-      create={emptyApiProfile}
-      createPreset={autodlApiProfile}
+      create={create}
+      createAutodlPreset={
+        lockedPlatform === "autodl" ? autodlApiProfile : undefined
+      }
+      createQianwenPreset={
+        lockedPlatform === "qianwen" ? qianwenApiProfile : undefined
+      }
     />
   );
 }
@@ -76,21 +175,33 @@ export function AudioApiDialog(props: DialogProps<AudioSettings>) {
 }
 
 function ApiSettingsDialog<
-  Profile extends AudioApiProfile,
+  Profile extends {
+    id: string;
+    name: string;
+    type: string;
+    submitUrl: string;
+    queryUrl: string;
+    hasAuthorization: boolean;
+  },
   Settings extends ProfileList<Profile>,
 >({
   busy,
   onClose,
   onSaved,
   title,
+  lockedNotice,
+  lockedPlatform,
   submitHint,
   load,
   save,
   readToken,
   create,
-  createPreset,
+  createAutodlPreset,
+  createQianwenPreset,
 }: DialogProps<Settings> & {
   title: string;
+  lockedNotice?: string;
+  lockedPlatform?: ApiPlatformType;
   submitHint: string;
   load: () => Promise<Settings>;
   save: (
@@ -99,7 +210,8 @@ function ApiSettingsDialog<
   ) => Promise<Settings>;
   readToken: (id: string) => Promise<string>;
   create: (id: string, name: string) => Profile;
-  createPreset?: (id: string, preset: AutodlPreset) => Profile;
+  createAutodlPreset?: (id: string, preset: AutodlPreset) => Profile;
+  createQianwenPreset?: (id: string, preset: QianwenPreset) => Profile;
 }) {
   const titleId = useId();
   const deleteTitleId = useId();
@@ -192,6 +304,16 @@ function ApiSettingsDialog<
     target?.action === "delete" &&
     target.profile.id === settings?.activeProfileId;
 
+  const formatTypeCell = (profile: Profile) => {
+    const base =
+      API_PLATFORM_TYPES.find((item) => item.id === profile.type)?.label ??
+      profile.type;
+    if (isVideoProfile(profile) && profile.type === "qianwen" && profile.model) {
+      return `${base} · ${profile.model}`;
+    }
+    return base;
+  };
+
   return (
     <>
       <div
@@ -228,6 +350,9 @@ function ApiSettingsDialog<
               {ui.apiProfiles.add}
             </button>
           </header>
+          {lockedNotice && (
+            <p className="api-locked-notice">{lockedNotice}</p>
+          )}
           <p className="api-list-hint">{ui.apiProfiles.defaultHint}</p>
           {settings?.profiles.length ? (
             <div className="api-list-table">
@@ -255,11 +380,7 @@ function ApiSettingsDialog<
                         />
                       </td>
                       <th scope="row">{profile.name}</th>
-                      <td>
-                        {API_PLATFORM_TYPES.find(
-                          (item) => item.id === profile.type,
-                        )?.label ?? profile.type}
-                      </td>
+                      <td>{formatTypeCell(profile)}</td>
                       <td
                         className={
                           profile.hasAuthorization ? "token-saved" : "muted"
@@ -334,9 +455,11 @@ function ApiSettingsDialog<
           disabled={disabled}
           saving={saving}
           error={error}
+          lockedPlatform={lockedPlatform}
           submitHint={submitHint}
           readToken={readToken}
-          createPreset={createPreset}
+          createAutodlPreset={createAutodlPreset}
+          createQianwenPreset={createQianwenPreset}
           onClose={closeChild}
           onSave={(profile, token) =>
             void persist(
@@ -410,18 +533,29 @@ function ApiSettingsDialog<
   );
 }
 
-function isVideoProfile(profile: AudioApiProfile): profile is ApiProfile {
+function isVideoProfile(profile: { type: string }): profile is ApiProfile {
   return "resolutions" in profile;
 }
 
-function ApiProfileEditor<Profile extends AudioApiProfile>({
+function ApiProfileEditor<
+  Profile extends {
+    id: string;
+    name: string;
+    type: string;
+    submitUrl: string;
+    queryUrl: string;
+    hasAuthorization: boolean;
+  },
+>({
   target,
   disabled,
   saving,
   error,
+  lockedPlatform,
   submitHint,
   readToken,
-  createPreset,
+  createAutodlPreset,
+  createQianwenPreset,
   onClose,
   onSave,
 }: {
@@ -429,20 +563,23 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
   disabled: boolean;
   saving: boolean;
   error: string;
+  lockedPlatform?: ApiPlatformType;
   submitHint: string;
   readToken: (id: string) => Promise<string>;
-  createPreset?: (id: string, preset: AutodlPreset) => Profile;
+  createAutodlPreset?: (id: string, preset: AutodlPreset) => Profile;
+  createQianwenPreset?: (id: string, preset: QianwenPreset) => Profile;
   onClose: () => void;
   onSave: (profile: Profile, token: string | undefined) => void;
 }) {
   const titleId = useId();
   const tokenId = useId();
+  const modelListId = useId();
   const [profile, setProfile] = useState<Profile>(() =>
     isVideoProfile(target.profile)
-      ? {
+      ? ({
           ...target.profile,
           resolutions: compactResolutionsJson(target.profile.resolutions),
-        }
+        } as unknown as Profile)
       : target.profile,
   );
   const [tokenDraft, setTokenDraft] = useState<string>();
@@ -453,6 +590,7 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
   const token = tokenDraft ?? loadedToken;
   const tokenLocked = profile.hasAuthorization && token === undefined;
   const video = isVideoProfile(profile) ? profile : null;
+  const isQianwen = video !== null && (lockedPlatform === "qianwen" || video.type === "qianwen");
   const adding = target.action === "add";
 
   const toggleToken = async () => {
@@ -476,8 +614,12 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
   };
 
   const fillVideoDefaults = () => {
-    if (adding && video)
-      setProfile({ ...profile, ...fillEmptyAutodlPreset(video) });
+    if (adding && video && !isQianwen) {
+      setProfile({
+        ...profile,
+        ...fillEmptyAutodlPreset(video),
+      } as unknown as Profile);
+    }
   };
 
   return (
@@ -501,7 +643,7 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
             onSave(profile, tokenDraft);
           }}
         >
-          {adding && createPreset && (
+          {adding && createAutodlPreset && (
             <label>
               {ui.generation.addPreset}
               <select
@@ -511,11 +653,34 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
                   const preset = AUTODL_RESOLUTION_PRESETS.find(
                     (item) => item.id === event.target.value,
                   );
-                  if (preset) setProfile(createPreset(profile.id, preset));
+                  if (preset) setProfile(createAutodlPreset(profile.id, preset));
                 }}
               >
                 <option value="">{ui.generation.choosePreset}</option>
                 {AUTODL_RESOLUTION_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {adding && createQianwenPreset && (
+            <label>
+              {ui.generation.addQianwenPreset}
+              <select
+                value=""
+                disabled={disabled}
+                onChange={(event) => {
+                  const preset = QIANWEN_PRESETS.find(
+                    (item) => item.id === event.target.value,
+                  );
+                  if (preset)
+                    setProfile(createQianwenPreset(profile.id, preset));
+                }}
+              >
+                <option value="">{ui.generation.chooseQianwenPreset}</option>
+                {QIANWEN_PRESETS.map((preset) => (
                   <option key={preset.id} value={preset.id}>
                     {preset.label}
                   </option>
@@ -536,6 +701,31 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
               onBlur={fillVideoDefaults}
             />
           </label>
+          {isQianwen && video && (
+            <label>
+              {ui.generation.model}
+              <input
+                list={modelListId}
+                value={video.model ?? ""}
+                required
+                disabled={disabled}
+                spellCheck={false}
+                placeholder={ui.generation.modelPlaceholder}
+                onChange={(event) =>
+                  setProfile({
+                    ...profile,
+                    model: event.target.value,
+                  } as unknown as Profile)
+                }
+              />
+              <datalist id={modelListId}>
+                {HAPPYWAN_MODEL_OPTIONS.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+              <small>{ui.generation.modelHint}</small>
+            </label>
+          )}
           <label>
             {ui.generation.submitUrl}
             <input
@@ -543,7 +733,11 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
               required
               disabled={disabled}
               spellCheck={false}
-              placeholder={ui.generation.submitUrlPlaceholder}
+              placeholder={
+                isQianwen
+                  ? ui.generation.qianwenSubmitUrlPlaceholder
+                  : ui.generation.submitUrlPlaceholder
+              }
               onChange={(event) =>
                 setProfile({ ...profile, submitUrl: event.target.value })
               }
@@ -558,46 +752,107 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
               required
               disabled={disabled}
               spellCheck={false}
-              placeholder={ui.generation.queryUrlPlaceholder}
+              placeholder={
+                isQianwen
+                  ? ui.generation.qianwenQueryUrlPlaceholder
+                  : ui.generation.queryUrlPlaceholder
+              }
               onChange={(event) =>
                 setProfile({ ...profile, queryUrl: event.target.value })
               }
             />
-            <small>{ui.generation.queryUrlHint}</small>
+            <small>
+              {isQianwen
+                ? ui.generation.qianwenQueryHint
+                : ui.generation.queryUrlHint}
+            </small>
           </label>
           {video && (
-            <div className="api-editor-parameters">
-              <label>
-                {ui.generation.resolutions}
-                <input
-                  value={video.resolutions}
-                  required
-                  disabled={disabled}
-                  spellCheck={false}
-                  placeholder={ui.generation.resolutionsPlaceholder}
-                  onChange={(event) =>
-                    setProfile({ ...profile, resolutions: event.target.value })
-                  }
-                />
-              </label>
-              <label>
-                {ui.generation.defaultSeed}
-                <input
-                  value={video.defaultSeed}
-                  inputMode="numeric"
-                  disabled={disabled}
-                  placeholder={ui.generation.defaultSeedPlaceholder}
-                  onChange={(event) =>
-                    setProfile({
-                      ...profile,
-                      defaultSeed: event.target.value.replace(/[^0-9]/g, ""),
-                    })
-                  }
-                />
-              </label>
-            </div>
+            <>
+              <div className="api-editor-parameters">
+                <label>
+                  {ui.generation.resolutions}
+                  <input
+                    value={video.resolutions}
+                    required
+                    disabled={disabled}
+                    spellCheck={false}
+                    placeholder={
+                      isQianwen
+                        ? ui.generation.qianwenResolutionsPlaceholder
+                        : ui.generation.resolutionsPlaceholder
+                    }
+                    onChange={(event) =>
+                      setProfile({
+                        ...profile,
+                        resolutions: event.target.value,
+                      } as unknown as Profile)
+                    }
+                  />
+                  {isQianwen && (
+                    <small>{ui.generation.qianwenResolutionsHint}</small>
+                  )}
+                </label>
+                {!isQianwen && (
+                  <label>
+                    {ui.generation.defaultSeed}
+                    <input
+                      value={video.defaultSeed}
+                      inputMode="numeric"
+                      disabled={disabled}
+                      placeholder={ui.generation.defaultSeedPlaceholder}
+                      onChange={(event) =>
+                        setProfile({
+                          ...profile,
+                          defaultSeed: event.target.value.replace(
+                            /[^0-9]/g,
+                            "",
+                          ),
+                        } as unknown as Profile)
+                      }
+                    />
+                  </label>
+                )}
+              </div>
+              {isQianwen && (
+                <div className="api-editor-toggles">
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={video.audio !== false}
+                      disabled={disabled}
+                      onChange={(event) =>
+                        setProfile({
+                          ...profile,
+                          audio: event.target.checked,
+                        } as unknown as Profile)
+                      }
+                    />
+                    {ui.generation.qianwenAudio}
+                  </label>
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(video.watermark)}
+                      disabled={disabled}
+                      onChange={(event) =>
+                        setProfile({
+                          ...profile,
+                          watermark: event.target.checked,
+                        } as unknown as Profile)
+                      }
+                    />
+                    {ui.generation.qianwenWatermark}
+                  </label>
+                </div>
+              )}
+            </>
           )}
-          <label htmlFor={tokenId}>{ui.generation.authorization}</label>
+          <label htmlFor={tokenId}>
+            {isQianwen
+              ? ui.generation.qianwenAuthorization
+              : ui.generation.authorization}
+          </label>
           <div className="secret-input">
             <input
               id={tokenId}
@@ -606,7 +861,11 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
               readOnly={tokenLocked}
               disabled={disabled || readingToken}
               onChange={(event) => setTokenDraft(event.target.value)}
-              placeholder={ui.generation.authorizationPlaceholder}
+              placeholder={
+                isQianwen
+                  ? ui.generation.qianwenAuthorizationPlaceholder
+                  : ui.generation.authorizationPlaceholder
+              }
               autoComplete="new-password"
             />
             <button
@@ -618,7 +877,9 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
             </button>
           </div>
           <small className="api-inline-hint">
-            {ui.generation.authorizationHint}
+            {isQianwen
+              ? ui.generation.qianwenAuthorizationHint
+              : ui.generation.authorizationHint}
           </small>
           {(error || tokenError) && (
             <p className="warning-text" role="alert">
@@ -638,7 +899,8 @@ function ApiProfileEditor<Profile extends AudioApiProfile>({
                 !profile.name.trim() ||
                 !profile.submitUrl.trim() ||
                 !profile.queryUrl.trim() ||
-                (video !== null && !video.resolutions.trim())
+                (video !== null && !video.resolutions.trim()) ||
+                (isQianwen && !video?.model?.trim())
               }
             >
               {saving ? ui.busy : ui.save}

@@ -609,3 +609,69 @@ fn shot_discard_flags_do_not_rewrite_markdown() {
     assert!(set_shot_discarded(&root, "../outside.md", "S001", true).is_err());
     assert!(set_shot_discarded(&root, "01 示例.md", "../S001", true).is_err());
 }
+
+#[test]
+fn creates_wan_project_rejects_seedance_and_locks_project_model() {
+    let temp = workspace();
+    let root = root(&temp);
+    let voices = voice_library(&root);
+
+    // Seedance is currently unsupported and must not create a directory.
+    let err =
+        create_project_with_model(&root, "暂不支持项目", None, &voices, "seedance").unwrap_err();
+    assert_eq!(err.code, "config");
+    assert!(err.message.contains("Seedance"));
+    assert!(!root.join("暂不支持项目").exists());
+
+    // Create a Wan (Qianwen HappyWan) project.
+    let wan = create_project_with_model(&root, "千问项目", None, &voices, "wan").unwrap();
+    let (meta, warning) = load_project(&wan).unwrap();
+    assert!(warning.is_none());
+    assert_eq!(meta.video_model, "wan");
+    let project_json = fs::read_to_string(wan.join(".drama-craft/project.json")).unwrap();
+    assert!(project_json.contains("\"videoModel\": \"wan\""));
+
+    let agents = fs::read_to_string(wan.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("千问 HappyWan"));
+    assert!(agents.contains("创建项目后已固定，不可修改"));
+    assert!(agents.contains("@图1"));
+    assert!(agents.contains("@音频1"));
+    assert!(agents.contains("2—45 秒"));
+    assert!(agents.contains("「"));
+    assert!(agents.contains("秦墨"));
+
+    let dialogue = fs::read_to_string(wan.join("全剧人物与对白.md")).unwrap();
+    assert!(dialogue.contains("2—45 秒"));
+
+    let outline = fs::read_to_string(wan.join("剧本大纲.md")).unwrap();
+    assert!(outline.contains("wan"));
+    assert!(outline.contains("HappyWan"));
+
+    // Attempting to reconfigure an existing project is rejected and keeps its locked videoModel.
+    assert!(configure_project_with_model(&wan, None, &voices, Some("h3")).is_err());
+    assert_eq!(load_project(&wan).unwrap().0.video_model, "wan");
+
+    // Importing an unconfigured directory can bind its model once, and cannot be changed afterward.
+    let imported = root.join("导入千问项目");
+    fs::create_dir(&imported).unwrap();
+    fs::write(imported.join("0001 试集.md"), "# 第0001集\n").unwrap();
+    let imported_meta =
+        configure_project_with_model(&imported, None, &voices, Some("wan")).unwrap();
+    assert_eq!(imported_meta.video_model, "wan");
+    assert!(configure_project_with_model(&imported, None, &voices, Some("h3")).is_err());
+    assert_eq!(load_project(&imported).unwrap().0.video_model, "wan");
+
+    // Legacy project.json without videoModel defaults to "h3".
+    let legacy = create_project(&root, "旧版兼容项目", None, &voices).unwrap();
+    let legacy_json_path = legacy.join(".drama-craft/project.json");
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&legacy_json_path).unwrap()).unwrap();
+    let mut obj = raw.as_object().unwrap().clone();
+    obj.remove("videoModel");
+    fs::write(
+        &legacy_json_path,
+        serde_json::to_string_pretty(&obj).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(load_project(&legacy).unwrap().0.video_model, "h3");
+}

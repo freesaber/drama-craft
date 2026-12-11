@@ -130,8 +130,25 @@ export default function BoardView({
           key === "resolution"
             ? [...videoWorkflow.resolutions]
             : key === "duration"
-              ? Array.from({ length: 15 }, (_, i) => String(i + 1))
+              ? [
+                  ...(videoWorkflow.supportsAutoDuration ? ["-1"] : []),
+                  ...Array.from(
+                    {
+                      length:
+                        videoWorkflow.maxDuration -
+                        videoWorkflow.minDuration +
+                        1,
+                    },
+                    (_, i) => String(i + videoWorkflow.minDuration),
+                  ),
+                ]
               : undefined
+        }
+        formatOption={
+          key === "duration"
+            ? (option) =>
+                option === "-1" ? ui.generation.autoDuration : option
+            : undefined
         }
         alignOptions={key === "resolution"}
         change={(value) => apply(fieldPatch(board, f, value))}
@@ -894,6 +911,7 @@ function Field({
   change,
   source,
   options,
+  formatOption,
   alignOptions,
 }: {
   label: string;
@@ -904,6 +922,7 @@ function Field({
   change: (value: string) => boolean | void;
   source?: () => void;
   options?: string[];
+  formatOption?: (option: string) => string;
   alignOptions?: boolean;
 }) {
   const [error, setError] = useState("");
@@ -958,7 +977,7 @@ function Field({
           )}
           {options.map((option) => (
             <option key={option} value={option}>
-              {option}
+              {formatOption ? formatOption(option) : option}
             </option>
           ))}
         </select>

@@ -13,12 +13,14 @@ pub struct BatchJobItemInput {
     pub shot_id: String,
     pub shot_title: String,
     pub prompt: String,
-    pub duration: u8,
+    pub duration: i16,
     pub resolution: String,
     pub seed: Option<i64>,
     pub image_refs: Vec<String>,
     pub audio_refs: Vec<String>,
     pub source_task_id: Option<String>,
+    #[serde(default)]
+    pub task_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -37,7 +39,7 @@ pub struct MergeShotInput {
     pub shot_id: String,
     pub shot_title: String,
     pub local_file: String,
-    pub duration: u8,
+    pub duration: i16,
     pub resolution: String,
 }
 
@@ -58,7 +60,7 @@ pub struct BatchJobItem {
     pub shot_title: String,
     pub status: String,
     pub prompt: String,
-    pub duration: u8,
+    pub duration: i16,
     pub resolution: String,
     pub seed: Option<i64>,
     pub image_refs: Vec<String>,
@@ -72,6 +74,8 @@ pub struct BatchJobItem {
     pub updated_at: String,
     pub applied_at: Option<String>,
     pub provider: Option<ProviderBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,12 +141,13 @@ fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BatchJobItem> {
         updated_at: row.get(17)?,
         applied_at: row.get(18)?,
         provider: generation::read_binding(row, 19)?,
+        task_mode: row.get(21)?,
     })
 }
 
 const ITEM_SELECT: &str = "SELECT item_id, job_id, shot_id, shot_title, status, prompt, duration,
        resolution, seed, image_refs, audio_refs, generation_task_id, submitted_at, local_file, error,
-       sort_order, created_at, updated_at, applied_at, profile_id, submit_url
+       sort_order, created_at, updated_at, applied_at, profile_id, submit_url, task_mode
   FROM batch_job_items";
 
 fn load_items(connection: &rusqlite::Connection, job_id: &str) -> Result<Vec<BatchJobItem>> {
@@ -332,8 +337,8 @@ fn sync_item_from_generation(
     };
     let mapped = match status.to_ascii_lowercase().as_str() {
         "completed" | "success" | "succeeded" if local_file.is_some() => "completed",
-        "failed" | "error" => "failed",
-        "cancelled" => "cancelled",
+        "failed" | "error" | "unknown" => "failed",
+        "cancelled" | "canceled" => "cancelled",
         "download_failed" => "download_failed",
         "submitted" | "pending" | "queued" => "submitted",
         _ => "running",
@@ -390,8 +395,8 @@ fn sync_item_from_audio(
     };
     let mapped = match status.to_ascii_lowercase().as_str() {
         "completed" | "success" | "succeeded" if local_file.is_some() => "completed",
-        "failed" | "error" => "failed",
-        "cancelled" => "cancelled",
+        "failed" | "error" | "unknown" => "failed",
+        "cancelled" | "canceled" => "cancelled",
         "download_failed" => "download_failed",
         "submitted" | "pending" | "queued" => "submitted",
         _ => "running",
@@ -410,6 +415,62 @@ fn sync_item_from_audio(
     next.error = error;
     next.updated_at = stamp;
     Ok(Some(next))
+}
+
+fn validate_generation_item(item: &BatchJobItemInput, settings: &GenerationSettings) -> Result<()> {
+    if settings.is_qianwen() {
+        if item.prompt.chars().count() > 25_000 {
+            return Err(AppError::new(
+                "input",
+                format!("{} 的提示词超过 25000 字限制", item.shot_id),
+            ));
+        }
+        if item.duration != -1 && !(2..=45).contains(&item.duration) {
+            return Err(AppError::new(
+                "input",
+                format!("{} 的时长须为 -1（智能时长）或 2—45 秒", item.shot_id),
+            ));
+        }
+        if item.image_refs.len() > 50 || item.audio_refs.len() > 10 {
+            return Err(AppError::new(
+                "input",
+                format!("{} 最多支持 50 张参考图、10 段参考音频", item.shot_id),
+            ));
+        }
+        let use_first_frame = item
+            .task_mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("first_frame"));
+        if use_first_frame && (item.image_refs.len() != 1 || !item.audio_refs.is_empty()) {
+            return Err(AppError::new(
+                "input",
+                format!(
+                    "{} 首帧模式仅支持 1 张首帧图，且不能与多图或音频参考混用",
+                    item.shot_id
+                ),
+            ));
+        }
+    } else {
+        if item.prompt.chars().count() > 20_000 {
+            return Err(AppError::new(
+                "input",
+                format!("{} 的生成文本超过 20000 字限制", item.shot_id),
+            ));
+        }
+        if !(1..=15).contains(&item.duration) {
+            return Err(AppError::new(
+                "input",
+                format!("{} 的时长须为 1—15 秒", item.shot_id),
+            ));
+        }
+        if item.image_refs.is_empty() || item.image_refs.len() > 9 || item.audio_refs.len() > 3 {
+            return Err(AppError::new(
+                "input",
+                format!("{} 需要 1—9 张参考图，最多 3 段参考音频", item.shot_id),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn create_job(
@@ -436,45 +497,30 @@ pub fn create_job(
         if item.shot_id.trim().is_empty() {
             return Err(AppError::new("input", "分镜编号不能为空"));
         }
-        let prompt_limit = if input.job_type == "audio" {
-            2_048
-        } else {
-            10_000
-        };
-        if item.prompt.trim().is_empty() || item.prompt.chars().count() > prompt_limit {
+        if item.prompt.trim().is_empty() {
             return Err(AppError::new(
                 "input",
                 format!("{} 的生成文本无效", item.shot_id),
             ));
         }
-        if input.job_type == "generation" && !(1..=15).contains(&item.duration) {
-            return Err(AppError::new(
-                "input",
-                format!("{} 的时长须为 1—15 秒", item.shot_id),
-            ));
+        if input.job_type == "audio" {
+            if item.prompt.chars().count() > 2_048 {
+                return Err(AppError::new(
+                    "input",
+                    format!("{} 的生成文本无效", item.shot_id),
+                ));
+            }
+            if item.shot_title.trim().is_empty() || item.audio_refs.len() != 1 {
+                return Err(AppError::new(
+                    "input",
+                    format!("{} 缺少角色名称或音色参考", item.shot_id),
+                ));
+            }
         }
         if input.job_type == "generation" && item.resolution.trim().is_empty() {
             return Err(AppError::new(
                 "input",
                 format!("请为 {} 选择视频分辨率", item.shot_id),
-            ));
-        }
-        if input.job_type == "generation"
-            && (item.image_refs.is_empty()
-                || item.image_refs.len() > 9
-                || item.audio_refs.len() > 3)
-        {
-            return Err(AppError::new(
-                "input",
-                format!("{} 需要 1—9 张参考图，最多 3 段参考音频", item.shot_id),
-            ));
-        }
-        if input.job_type == "audio"
-            && (item.shot_title.trim().is_empty() || item.audio_refs.len() != 1)
-        {
-            return Err(AppError::new(
-                "input",
-                format!("{} 缺少角色名称或音色参考", item.shot_id),
             ));
         }
     }
@@ -534,6 +580,7 @@ pub fn create_job(
                 AppError::new(&error.code, format!("{}：{}", item.shot_id, error.message))
             };
             let settings = settings_for(source.as_ref()).map_err(for_shot)?;
+            validate_generation_item(item, &settings)?;
             let resolution =
                 generation::resolve_resolution(&item.resolution, &settings.resolutions)
                     .map_err(for_shot)?;
@@ -545,8 +592,8 @@ pub fn create_job(
             .execute(
                 "INSERT INTO batch_job_items
                  (item_id, job_id, shot_id, shot_title, status, prompt, duration, resolution,
-                  seed, image_refs, audio_refs, sort_order, created_at, updated_at, profile_id, submit_url)
-                 VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
+                  seed, image_refs, audio_refs, sort_order, created_at, updated_at, profile_id, submit_url, task_mode)
+                 VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15)",
                 params![
                     Uuid::new_v4().to_string(),
                     job_id,
@@ -562,6 +609,7 @@ pub fn create_job(
                     stamp,
                     provider.as_ref().map(|binding| &binding.profile_id),
                     provider.as_ref().map(|binding| &binding.submit_url),
+                    item.task_mode,
                 ],
             )
             .map_err(|e| AppError::new("database", e.to_string()))?;
@@ -1003,6 +1051,7 @@ pub async fn advance(
                         seed: item.seed,
                         image_refs: item.image_refs,
                         audio_refs: item.audio_refs,
+                        task_mode: item.task_mode,
                     },
                 });
                 break;
@@ -1036,13 +1085,13 @@ pub async fn advance(
                     let connection = generation::open_database(root)?;
                     let mapped = if record.local_file.is_some() {
                         "completed"
-                    } else if matches!(
-                        record.status.to_ascii_lowercase().as_str(),
-                        "failed" | "error" | "cancelled" | "download_failed"
-                    ) {
-                        record.status.as_str()
                     } else {
-                        "submitted"
+                        match record.status.to_ascii_lowercase().as_str() {
+                            "failed" | "error" | "unknown" => "failed",
+                            "cancelled" | "canceled" => "cancelled",
+                            "download_failed" => "download_failed",
+                            _ => "submitted",
+                        }
                     };
                     let updated = now();
                     connection
@@ -1297,6 +1346,7 @@ mod tests {
             image_refs: vec!["frame.png".into()],
             audio_refs: vec![],
             source_task_id: None,
+            task_mode: None,
         }
     }
 
@@ -1390,6 +1440,7 @@ mod tests {
                     image_refs: vec![],
                     audio_refs: vec!["01 音色_秦墨.wav".into()],
                     source_task_id: None,
+                    task_mode: None,
                 }],
             },
         )
@@ -1420,6 +1471,7 @@ mod tests {
                     image_refs: vec![],
                     audio_refs: vec!["01 音色_秦墨.wav".into()],
                     source_task_id: None,
+                    task_mode: None,
                 }],
             },
         )
@@ -1453,6 +1505,7 @@ mod tests {
                     image_refs: vec![],
                     audio_refs: vec!["01 音色_秦墨.wav".into()],
                     source_task_id: None,
+                    task_mode: None,
                 }],
             },
         )
@@ -1516,9 +1569,13 @@ mod tests {
     fn dummy_settings() -> GenerationSettings {
         GenerationSettings {
             profile_id: "fixture".into(),
+            platform_type: "autodl".into(),
             submit_url: "http://127.0.0.1:1/submit".into(),
             query_url: "http://127.0.0.1:1/result/{task_id}".into(),
             resolutions: vec!["768p竖(768*1376)".into()],
+            model: String::new(),
+            audio: true,
+            watermark: false,
             authorization: String::new(),
         }
     }
@@ -1598,9 +1655,13 @@ mod tests {
         fs::write(root.join("frame.png"), b"synthetic-image").unwrap();
         let previous = GenerationSettings {
             profile_id: "historical".into(),
+            platform_type: "autodl".into(),
             submit_url: format!("http://{address}/historical"),
             query_url: format!("http://{address}/result/{{task_id}}"),
             resolutions: vec!["768p竖(768*1376)".into()],
+            model: String::new(),
+            audio: true,
+            watermark: false,
             authorization: String::new(),
         };
         let initial_active = dummy_settings();
@@ -1764,6 +1825,81 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "busy");
+    }
+
+    #[test]
+    fn creates_and_validates_qianwen_happywan_batch_items() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let hw_settings = GenerationSettings {
+            profile_id: "hw-profile".into(),
+            platform_type: "qianwen".into(),
+            submit_url: "http://127.0.0.1:1/video-synthesis".into(),
+            query_url: "http://127.0.0.1:1/tasks/{task_id}".into(),
+            resolutions: vec!["720P横(16:9)".into(), "1080P竖(9:16)".into()],
+            model: "happywan".into(),
+            audio: true,
+            watermark: false,
+            authorization: "sk-ws-test".into(),
+        };
+        let mut long_shot = sample_item("S001");
+        long_shot.duration = 25;
+        long_shot.resolution = "720p横".into();
+        long_shot.task_mode = Some("reference".into());
+        let mut auto_shot = sample_item("S002");
+        auto_shot.duration = -1;
+        auto_shot.resolution = "1080P竖(9:16)".into();
+        auto_shot.task_mode = Some("first_frame".into());
+
+        let job = super::create_job(
+            root,
+            CreateBatchJobInput {
+                job_type: "generation".into(),
+                name: "HappyWan 批量".into(),
+                document: "01.md".into(),
+                delay_hours: 0,
+                items: vec![long_shot.clone(), auto_shot],
+            },
+            |_| Ok(hw_settings.clone()),
+        )
+        .unwrap();
+        assert_eq!(job.items.len(), 2);
+        assert_eq!(job.items[0].duration, 25);
+        assert_eq!(job.items[0].resolution, "720P横(16:9)");
+        assert_eq!(job.items[0].task_mode.as_deref(), Some("reference"));
+        assert_eq!(job.items[1].duration, -1);
+        assert_eq!(job.items[1].task_mode.as_deref(), Some("first_frame"));
+
+        // Reject >15s for AutoDL
+        assert!(super::create_job(
+            root,
+            CreateBatchJobInput {
+                job_type: "generation".into(),
+                name: "AutoDL 超时长".into(),
+                document: "01.md".into(),
+                delay_hours: 0,
+                items: vec![long_shot],
+            },
+            |_| Ok(dummy_settings()),
+        )
+        .is_err());
+
+        // Reject duration 1s or 46s for HappyWan
+        let mut bad_dur = sample_item("S003");
+        bad_dur.duration = 1;
+        bad_dur.resolution = "720P横(16:9)".into();
+        assert!(super::create_job(
+            root,
+            CreateBatchJobInput {
+                job_type: "generation".into(),
+                name: "HappyWan 无效时长".into(),
+                document: "01.md".into(),
+                delay_hours: 0,
+                items: vec![bad_dur],
+            },
+            |_| Ok(hw_settings.clone()),
+        )
+        .is_err());
     }
 
     fn wait_merge_job(root: &std::path::Path, job_id: &str) -> BatchJob {

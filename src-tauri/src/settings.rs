@@ -1,12 +1,87 @@
 use crate::storage::{AppError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn default_platform_type() -> String {
     "autodl".into()
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+pub fn platform_for_project_model(video_model: &str) -> Result<&'static str> {
+    match video_model.trim().to_ascii_lowercase().as_str() {
+        "" | "h3" => Ok("autodl"),
+        "wan" => Ok("qianwen"),
+        "seedance" => Err(AppError::new("config", "暂不支持 Seedance 模型类型")),
+        _ => Err(AppError::new("config", "不支持的项目模型类型")),
+    }
+}
+
+pub fn parse_happywan_resolution(raw: &str) -> Result<(&'static str, &'static str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new("input", "请填写 HappyWan 分辨率"));
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let resolution = if upper.starts_with("1080P") {
+        "1080P"
+    } else if upper.starts_with("720P") {
+        "720P"
+    } else if upper.starts_with("480P") {
+        "480P"
+    } else {
+        return Err(AppError::new(
+            "input",
+            format!("千问 HappyWan 仅支持 480P、720P、1080P 分辨率：{trimmed}"),
+        ));
+    };
+    let ratio = if let Some(inner) = trimmed
+        .find(['(', '（'])
+        .and_then(|start| {
+            trimmed[start + 1..]
+                .find([')', '）'])
+                .map(|len| &trimmed[start + 1..start + 1 + len])
+        })
+        .or_else(|| trimmed.split_once('-').map(|(_, rest)| rest))
+    {
+        let normalized = inner.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "adaptive" | "自适应" => "adaptive",
+            "21:9" => "21:9",
+            "16:9" => "16:9",
+            "4:3" => "4:3",
+            "1:1" => "1:1",
+            "3:4" => "3:4",
+            "9:16" => "9:16",
+            _ => {
+                return Err(AppError::new(
+                    "input",
+                    format!("千问 HappyWan 宽高比不受支持：{trimmed}（可选 adaptive、21:9、16:9、4:3、1:1、3:4、9:16）"),
+                ));
+            }
+        }
+    } else if trimmed.contains('横') {
+        "16:9"
+    } else if trimmed.contains('竖') {
+        "9:16"
+    } else if trimmed.contains("自适应")
+        || trimmed.eq_ignore_ascii_case("480P")
+        || trimmed.eq_ignore_ascii_case("720P")
+        || trimmed.eq_ignore_ascii_case("1080P")
+    {
+        "adaptive"
+    } else {
+        return Err(AppError::new(
+            "input",
+            format!("无法解析千问 HappyWan 分辨率与宽高比：{trimmed}"),
+        ));
+    };
+    Ok((resolution, ratio))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiProfile {
     pub id: String,
@@ -22,7 +97,31 @@ pub struct ApiProfile {
     #[serde(default)]
     pub default_seed: String,
     #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_true")]
+    pub audio: bool,
+    #[serde(default)]
+    pub watermark: bool,
+    #[serde(default)]
     pub has_authorization: bool,
+}
+
+impl Default for ApiProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            platform_type: default_platform_type(),
+            submit_url: String::new(),
+            query_url: String::new(),
+            resolutions: String::new(),
+            default_seed: String::new(),
+            model: String::new(),
+            audio: true,
+            watermark: false,
+            has_authorization: false,
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -30,6 +129,8 @@ pub struct ApiProfile {
 pub struct Configuration {
     pub profiles: Vec<ApiProfile>,
     pub active_profile_id: String,
+    #[serde(default)]
+    pub active_profile_ids: HashMap<String, String>,
     #[serde(default = "default_resolution")]
     pub default_resolution: String,
 }
@@ -134,15 +235,38 @@ fn migrate_legacy_endpoints(profile: &mut ApiProfile) {
 }
 
 impl Configuration {
+    pub fn active_profile_id_for(&self, platform: &str) -> Option<&str> {
+        let key = platform.trim().to_ascii_lowercase();
+        if let Some(id) = self.active_profile_ids.get(&key) {
+            if self
+                .profiles
+                .iter()
+                .any(|p| p.id == *id && p.platform_type.eq_ignore_ascii_case(&key))
+            {
+                return Some(id.as_str());
+            }
+        }
+        if self
+            .profiles
+            .iter()
+            .any(|p| p.id == self.active_profile_id && p.platform_type.eq_ignore_ascii_case(&key))
+        {
+            return Some(self.active_profile_id.as_str());
+        }
+        None
+    }
+
     pub fn normalize(mut self) -> Result<Self> {
         if self.profiles.is_empty() {
             self.active_profile_id.clear();
+            self.active_profile_ids.clear();
             if self.default_resolution.is_empty() {
                 self.default_resolution = default_resolution();
             }
             return Ok(self);
         }
         let mut ids = HashSet::new();
+        let mut platforms_by_id: HashMap<String, String> = HashMap::new();
         for profile in &mut self.profiles {
             if profile.id != "legacy" && uuid::Uuid::parse_str(&profile.id).is_err() {
                 return Err(AppError::new("config", "API 配置标识无效"));
@@ -155,13 +279,28 @@ impl Configuration {
             if profile.platform_type.is_empty() {
                 profile.platform_type = default_platform_type();
             }
-            if profile.platform_type != "autodl" {
+            if !matches!(profile.platform_type.as_str(), "autodl" | "qianwen") {
                 return Err(AppError::new(
                     "config",
-                    "暂不支持的 API 类型，当前仅支持 AutoDL",
+                    "暂不支持的 API 类型，当前仅支持 AutoDL 与千问 HappyWan",
                 ));
             }
-            migrate_legacy_endpoints(profile);
+            if profile.platform_type == "autodl" {
+                migrate_legacy_endpoints(profile);
+                profile.model.clear();
+            } else {
+                profile.model = profile.model.trim().to_owned();
+                if profile.model.is_empty() {
+                    return Err(AppError::new(
+                        "config",
+                        "请填写千问模型名称（如 happywan 或 happywan-prime）",
+                    ));
+                }
+                if profile.model.chars().any(char::is_whitespace) {
+                    return Err(AppError::new("config", "模型名称不能包含空白字符"));
+                }
+                profile.default_seed.clear();
+            }
             profile.submit_url = profile.submit_url.trim().trim_end_matches('/').to_owned();
             profile.query_url = profile.query_url.trim().to_owned();
             profile.default_seed = profile.default_seed.trim().to_owned();
@@ -178,17 +317,67 @@ impl Configuration {
                 ));
             }
             let resolutions = parse_resolutions_json(&profile.resolutions)?;
+            if profile.platform_type == "qianwen" {
+                for item in &resolutions {
+                    parse_happywan_resolution(item)?;
+                }
+            }
             profile.resolutions = serde_json::to_string(&resolutions).unwrap_or_default();
             if profile.name.is_empty() {
                 return Err(AppError::new("config", "请填写配置名称"));
             }
-            if !profile.default_seed.is_empty() && profile.default_seed.parse::<i64>().is_err() {
+            if profile.platform_type == "autodl"
+                && !profile.default_seed.is_empty()
+                && profile.default_seed.parse::<i64>().is_err()
+            {
                 return Err(AppError::new("config", "默认 seed 须为整数，或留空"));
             }
+            platforms_by_id.insert(profile.id.clone(), profile.platform_type.clone());
         }
-        if !ids.contains(&self.active_profile_id) {
+
+        let mut normalized_active_ids: HashMap<String, String> = HashMap::new();
+        for (platform, id) in &self.active_profile_ids {
+            let key = platform.trim().to_ascii_lowercase();
+            let id = id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let Some(actual_platform) = platforms_by_id.get(id) else {
+                return Err(AppError::new("config", "请选择有效的默认 API 配置"));
+            };
+            if actual_platform != &key {
+                return Err(AppError::new("config", "默认 API 配置与平台类型不匹配"));
+            }
+            normalized_active_ids.insert(key, id.to_owned());
+        }
+        if !self.active_profile_id.is_empty() {
+            let Some(active_platform) = platforms_by_id.get(&self.active_profile_id) else {
+                return Err(AppError::new("config", "请选择当前使用的 API 配置"));
+            };
+            normalized_active_ids
+                .entry(active_platform.clone())
+                .or_insert_with(|| self.active_profile_id.clone());
+        } else if let Some(first_active) = normalized_active_ids
+            .get("autodl")
+            .or_else(|| normalized_active_ids.get("qianwen"))
+            .cloned()
+        {
+            self.active_profile_id = first_active;
+        } else {
             return Err(AppError::new("config", "请选择当前使用的 API 配置"));
         }
+        for platform in ["autodl", "qianwen"] {
+            if !normalized_active_ids.contains_key(platform) {
+                if let Some(first) = self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.platform_type == platform)
+                {
+                    normalized_active_ids.insert(platform.into(), first.id.clone());
+                }
+            }
+        }
+        self.active_profile_ids = normalized_active_ids;
         if let Some(active) = self
             .profiles
             .iter()
@@ -223,8 +412,10 @@ mod tests {
                 resolutions: r#"["480p横(864*480)","768p横(1376*768)"]"#.into(),
                 default_seed: "123".into(),
                 has_authorization: true,
+                ..Default::default()
             }],
             active_profile_id: "legacy".into(),
+            active_profile_ids: HashMap::new(),
             default_resolution: default_resolution(),
         }
     }
@@ -237,6 +428,7 @@ mod tests {
             "https://example.test/api/submit"
         );
         assert_eq!(normalized.profiles[0].name, "Default");
+        assert_eq!(normalized.active_profile_id_for("autodl"), Some("legacy"));
         let mut invalid = config();
         invalid.active_profile_id = "missing".into();
         assert!(invalid.normalize().is_err());
@@ -247,6 +439,7 @@ mod tests {
         let empty = Configuration {
             profiles: Vec::new(),
             active_profile_id: "deleted-profile".into(),
+            active_profile_ids: HashMap::new(),
             default_resolution: default_resolution(),
         }
         .normalize()
@@ -267,8 +460,10 @@ mod tests {
                 resolutions: String::new(),
                 default_seed: String::new(),
                 has_authorization: false,
+                ..Default::default()
             }],
             active_profile_id: "legacy".into(),
+            active_profile_ids: HashMap::new(),
             default_resolution: String::new(),
         }
         .normalize()
@@ -278,6 +473,81 @@ mod tests {
         assert!(profile.query_url.contains("{task_id}"));
         assert!(profile.resolutions.contains("960p横"));
         assert_eq!(profile.default_seed, "548628410878779");
+    }
+
+    #[test]
+    fn normalizes_qianwen_happywan_profiles_and_keeps_per_platform_defaults() {
+        let wan_id = uuid::Uuid::new_v4().to_string();
+        let mut cfg = config();
+        cfg.profiles.push(ApiProfile {
+            id: wan_id.clone(),
+            name: " HappyWan ".into(),
+            platform_type: "qianwen".into(),
+            submit_url: "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis/".into(),
+            query_url: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}".into(),
+            resolutions: r#"["720P横(16:9)","1080P竖(9:16)","720P自适应(adaptive)"]"#.into(),
+            default_seed: "12345".into(),
+            model: " happywan-prime ".into(),
+            audio: true,
+            watermark: false,
+            has_authorization: false,
+        });
+        cfg.active_profile_ids
+            .insert("qianwen".into(), wan_id.clone());
+
+        let normalized = cfg.normalize().unwrap();
+        assert_eq!(normalized.active_profile_id_for("autodl"), Some("legacy"));
+        assert_eq!(
+            normalized.active_profile_id_for("qianwen"),
+            Some(wan_id.as_str())
+        );
+        let wan = normalized.profiles.iter().find(|p| p.id == wan_id).unwrap();
+        assert_eq!(wan.model, "happywan-prime");
+        assert_eq!(wan.default_seed, "");
+        assert!(!wan.submit_url.ends_with('/'));
+
+        // Reject missing model or invalid resolution for qianwen
+        let mut no_model = normalized.clone();
+        no_model.profiles[1].model.clear();
+        assert!(no_model.normalize().is_err());
+
+        let mut bad_res = normalized.clone();
+        bad_res.profiles[1].resolutions = r#"["768p横"]"#.into();
+        assert!(bad_res.normalize().is_err());
+    }
+
+    #[test]
+    fn parses_happywan_resolutions_and_maps_project_models() {
+        assert_eq!(
+            parse_happywan_resolution("720P横(16:9)").unwrap(),
+            ("720P", "16:9")
+        );
+        assert_eq!(
+            parse_happywan_resolution("1080p竖(9:16)").unwrap(),
+            ("1080P", "9:16")
+        );
+        assert_eq!(
+            parse_happywan_resolution("480P自适应(adaptive)").unwrap(),
+            ("480P", "adaptive")
+        );
+        assert_eq!(
+            parse_happywan_resolution("720P(4:3)").unwrap(),
+            ("720P", "4:3")
+        );
+        assert_eq!(
+            parse_happywan_resolution("720p横").unwrap(),
+            ("720P", "16:9")
+        );
+        assert_eq!(
+            parse_happywan_resolution("1080P").unwrap(),
+            ("1080P", "adaptive")
+        );
+        assert!(parse_happywan_resolution("768p横").is_err());
+        assert!(parse_happywan_resolution("720P(5:4)").is_err());
+
+        assert_eq!(platform_for_project_model("h3").unwrap(), "autodl");
+        assert_eq!(platform_for_project_model("wan").unwrap(), "qianwen");
+        assert!(platform_for_project_model("seedance").is_err());
     }
 
     #[test]

@@ -32,6 +32,8 @@ struct Recent {
     name: String,
     path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    video_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     updated_at: Option<String>,
@@ -96,11 +98,15 @@ fn upsert_recent(
     recent: &mut Vec<Recent>,
     name: String,
     path: String,
+    video_model: Option<String>,
     created_at: String,
     updated_at: String,
 ) {
     if let Some(item) = recent.iter_mut().find(|item| item.path == path) {
         item.name = name;
+        if video_model.is_some() {
+            item.video_model = video_model;
+        }
         item.updated_at = Some(updated_at);
         if item.created_at.is_none() {
             item.created_at = Some(created_at);
@@ -110,11 +116,17 @@ fn upsert_recent(
     recent.push(Recent {
         name,
         path,
+        video_model,
         created_at: Some(created_at),
         updated_at: Some(updated_at),
     });
 }
-fn touch_recent(app: &tauri::AppHandle, root: &Path, name: Option<&str>) -> Result<()> {
+fn touch_recent(
+    app: &tauri::AppHandle,
+    root: &Path,
+    name: Option<&str>,
+    video_model: Option<&str>,
+) -> Result<()> {
     let mut prefs = read_prefs(app)?;
     let path = root.to_string_lossy().into_owned();
     let name = name
@@ -148,6 +160,7 @@ fn touch_recent(app: &tauri::AppHandle, root: &Path, name: Option<&str>) -> Resu
         &mut prefs.recent,
         name,
         path,
+        video_model.map(str::to_owned),
         fallback_created_at,
         chrono::Utc::now().to_rfc3339(),
     );
@@ -195,13 +208,15 @@ fn open_project(
     path: String,
     character_directory: Option<String>,
     voice_directory: Option<String>,
+    video_model: Option<String>,
 ) -> Result<Opened> {
     let root = storage::canonical_directory(&PathBuf::from(path))?;
     if let Some(voices) = voice_directory.as_deref() {
-        storage::configure_project(
+        storage::configure_project_with_model(
             &root,
             character_directory.as_deref().map(std::path::Path::new),
             std::path::Path::new(voices),
+            video_model.as_deref(),
         )?;
     }
     let (metadata, mut warning) = storage::load_project(&root)?;
@@ -211,7 +226,14 @@ fn open_project(
         .lock()
         .map_err(|_| AppError::new("session", "项目会话不可用"))?
         .insert(handle.clone(), root.clone());
-    let save_recent = || -> Result<()> { touch_recent(&app, &root, Some(&metadata.name)) };
+    let save_recent = || -> Result<()> {
+        touch_recent(
+            &app,
+            &root,
+            Some(&metadata.name),
+            Some(&metadata.video_model),
+        )
+    };
     if let Err(e) = save_recent() {
         warning = Some(format!(
             "{} 最近项目保存失败：{}",
@@ -243,17 +265,21 @@ fn create_project(
     name: String,
     character_directory: Option<String>,
     voice_directory: String,
+    video_model: Option<String>,
 ) -> Result<Opened> {
-    let root = storage::create_project(
+    let model = video_model.as_deref().unwrap_or("h3");
+    let root = storage::create_project_with_model(
         &PathBuf::from(&parent),
         &name,
         character_directory.as_deref().map(std::path::Path::new),
         std::path::Path::new(&voice_directory),
+        model,
     )?;
     let opened = open_project(
         app.clone(),
         state,
         root.to_string_lossy().into_owned(),
+        None,
         None,
         None,
     )?;
@@ -297,7 +323,7 @@ fn save_document(
 ) -> Result<storage::Snapshot> {
     let root = root_for(&state, &handle)?;
     let snapshot = storage::save_document(&root, &path, &text, &expected_hash)?;
-    let _ = touch_recent(&app, &root, None);
+    let _ = touch_recent(&app, &root, None, None);
     Ok(snapshot)
 }
 #[tauri::command]
@@ -544,6 +570,7 @@ mod tests {
             .map(|index| Recent {
                 name: format!("项目{index}"),
                 path: format!(r"F:\项目\{index}"),
+                video_model: None,
                 created_at: None,
                 updated_at: None,
             })
@@ -553,6 +580,7 @@ mod tests {
             &mut items,
             "项目5".into(),
             r"F:\项目\5".into(),
+            Some("h3".into()),
             "2026-09-15T08:00:00Z".into(),
             "2026-09-15T09:00:00Z".into(),
         );
@@ -560,17 +588,20 @@ mod tests {
         assert_eq!(items.len(), 12);
         assert_eq!(items[0].name, "项目0");
         assert_eq!(items[5].name, "项目5");
+        assert_eq!(items[5].video_model.as_deref(), Some("h3"));
         assert_eq!(items[5].updated_at.as_deref(), Some("2026-09-15T09:00:00Z"));
 
         upsert_recent(
             &mut items,
             "项目12".into(),
             r"F:\项目\12".into(),
+            Some("wan".into()),
             "2026-09-15T10:00:00Z".into(),
             "2026-09-15T10:00:00Z".into(),
         );
         assert_eq!(items.len(), 13);
         assert_eq!(items[12].name, "项目12");
+        assert_eq!(items[12].video_model.as_deref(), Some("wan"));
     }
 
     #[test]
@@ -652,16 +683,72 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let selected = generation_settings_from_preferences(&prefs, Some("alternate")).unwrap();
+        let selected =
+            generation_settings_from_preferences(&prefs, Some("alternate"), Some("autodl"))
+                .unwrap();
         assert_eq!(selected.profile_id, alternate.id);
         assert_eq!(selected.submit_url, alternate.submit_url);
         assert_eq!(selected.query_url, alternate.query_url);
         assert_eq!(selected.resolutions, vec!["768p横(1376*768)"]);
         assert_eq!(selected.authorization, "Token alternate");
-        assert!(generation_settings_from_preferences(&prefs, Some("missing")).is_err());
-        let default_settings = generation_settings_from_preferences(&prefs, None).unwrap();
+        assert!(generation_settings_from_preferences(&prefs, Some("missing"), None).is_err());
+        let default_settings =
+            generation_settings_from_preferences(&prefs, None, Some("autodl")).unwrap();
         assert_eq!(default_settings.profile_id, default_profile.id);
         assert_eq!(default_settings.authorization, "Token default");
+    }
+
+    #[test]
+    fn enforces_project_platform_and_keeps_per_platform_defaults() {
+        let autodl = settings::ApiProfile {
+            id: "autodl-1".into(),
+            platform_type: "autodl".into(),
+            submit_url: "https://example.test/autodl".into(),
+            ..Default::default()
+        };
+        let qianwen = settings::ApiProfile {
+            id: "qianwen-1".into(),
+            platform_type: "qianwen".into(),
+            submit_url: "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis".into(),
+            query_url: "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}".into(),
+            resolutions: r#"["720P横(16:9)"]"#.into(),
+            model: "happywan-prime".into(),
+            audio: true,
+            watermark: false,
+            ..Default::default()
+        };
+        let prefs = Preferences {
+            generation_configuration: settings::Configuration {
+                active_profile_id: autodl.id.clone(),
+                active_profile_ids: HashMap::from([
+                    ("autodl".into(), autodl.id.clone()),
+                    ("qianwen".into(), qianwen.id.clone()),
+                ]),
+                profiles: vec![autodl.clone(), qianwen.clone()],
+                ..Default::default()
+            },
+            generation_authorizations: HashMap::from([
+                (autodl.id.clone(), "Token a".into()),
+                (qianwen.id.clone(), "sk-ws-q".into()),
+            ]),
+            ..Default::default()
+        };
+        let q_default =
+            generation_settings_from_preferences(&prefs, None, Some("qianwen")).unwrap();
+        assert_eq!(q_default.profile_id, qianwen.id);
+        assert_eq!(q_default.platform_type, "qianwen");
+        assert_eq!(q_default.model, "happywan-prime");
+        assert_eq!(q_default.authorization, "sk-ws-q");
+
+        // Cross-platform submission is rejected
+        assert!(
+            generation_settings_from_preferences(&prefs, Some("autodl-1"), Some("qianwen"))
+                .is_err()
+        );
+        assert!(
+            generation_settings_from_preferences(&prefs, Some("qianwen-1"), Some("autodl"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -696,15 +783,18 @@ mod tests {
             profile_id: original.id,
             submit_url: original.submit_url,
         };
-        assert!(batch_generation_settings(&prefs, &config, Some(&binding)).is_err());
+        assert!(
+            batch_generation_settings(&prefs, &config, Some(&binding), Some("autodl")).is_err()
+        );
         assert_eq!(
-            batch_generation_settings(&prefs, &config, None)
+            batch_generation_settings(&prefs, &config, None, Some("autodl"))
                 .unwrap()
                 .submit_url,
             replacement.submit_url
         );
         config.profiles.push(restored);
-        let matched = batch_generation_settings(&prefs, &config, Some(&binding)).unwrap();
+        let matched =
+            batch_generation_settings(&prefs, &config, Some(&binding), Some("autodl")).unwrap();
         assert_eq!(matched.profile_id, "restored");
         assert_eq!(matched.submit_url, binding.submit_url);
         assert_eq!(matched.authorization, "Token synthetic");
@@ -722,8 +812,10 @@ mod tests {
                 resolutions: r#"["480p横(864*480)"]"#.into(),
                 default_seed: String::new(),
                 has_authorization: false,
+                ..Default::default()
             }],
             active_profile_id: "legacy".into(),
+            active_profile_ids: HashMap::new(),
             default_resolution: "480p横(864*480)".into(),
         };
         let mut prefs = Preferences::default();
@@ -741,6 +833,7 @@ mod tests {
         let empty_config = settings::Configuration {
             profiles: Vec::new(),
             active_profile_id: String::new(),
+            active_profile_ids: HashMap::new(),
             default_resolution: "480p横(864*480)".into(),
         };
         update_authorizations(&mut prefs, &empty_config, HashMap::new()).unwrap();
@@ -866,6 +959,7 @@ fn configuration_from_preferences(prefs: &Preferences) -> settings::Configuratio
             resolutions: String::new(),
             default_seed: String::new(),
             has_authorization: false,
+            ..Default::default()
         });
     }
     for profile in &mut config.profiles {
@@ -876,24 +970,79 @@ fn configuration_from_preferences(prefs: &Preferences) -> settings::Configuratio
 fn configuration(app: &tauri::AppHandle) -> Result<settings::Configuration> {
     Ok(configuration_from_preferences(&read_prefs(app)?))
 }
+fn platform_label(platform: &str) -> &'static str {
+    match platform {
+        "qianwen" => "千问 HappyWan",
+        "autodl" => "AutoDL（H3）",
+        _ => "当前项目",
+    }
+}
+fn project_platform(root: &Path) -> Result<&'static str> {
+    let (metadata, _) = storage::load_project(root)?;
+    settings::platform_for_project_model(&metadata.video_model)
+}
 fn generation_settings(
     app: &tauri::AppHandle,
     profile_id: Option<&str>,
+    expected_platform: Option<&str>,
 ) -> Result<generation::GenerationSettings> {
-    generation_settings_from_preferences(&read_prefs(app)?, profile_id)
+    generation_settings_from_preferences(&read_prefs(app)?, profile_id, expected_platform)
 }
 
 fn generation_settings_from_preferences(
     prefs: &Preferences,
     profile_id: Option<&str>,
+    expected_platform: Option<&str>,
 ) -> Result<generation::GenerationSettings> {
     let config = configuration_from_preferences(prefs);
-    let id = profile_id.unwrap_or(&config.active_profile_id);
-    let profile = config
-        .profiles
-        .iter()
-        .find(|profile| profile.id == id)
-        .ok_or_else(|| AppError::new("config", "请先在视频 API 设置中配置服务和密钥"))?;
+    let profile = if let Some(id) = profile_id {
+        let found = config
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| AppError::new("config", "请先在视频 API 设置中配置服务和密钥"))?;
+        if let Some(expected) = expected_platform {
+            if !found.platform_type.eq_ignore_ascii_case(expected) {
+                return Err(AppError::new(
+                    "config",
+                    format!(
+                        "当前项目已固定使用 {} 接口，不能使用其他平台的 API 配置",
+                        platform_label(expected)
+                    ),
+                ));
+            }
+        }
+        found
+    } else if let Some(expected) = expected_platform {
+        let id = config.active_profile_id_for(expected).ok_or_else(|| {
+            AppError::new(
+                "config",
+                format!(
+                    "请先在视频 API 设置中配置 {} 服务和密钥",
+                    platform_label(expected)
+                ),
+            )
+        })?;
+        config
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| {
+                AppError::new(
+                    "config",
+                    format!(
+                        "请先在视频 API 设置中配置 {} 服务和密钥",
+                        platform_label(expected)
+                    ),
+                )
+            })?
+    } else {
+        config
+            .profiles
+            .iter()
+            .find(|profile| profile.id == config.active_profile_id)
+            .ok_or_else(|| AppError::new("config", "请先在视频 API 设置中配置服务和密钥"))?
+    };
     Ok(generation_settings_for_profile(prefs, profile))
 }
 
@@ -901,13 +1050,14 @@ fn batch_generation_settings(
     prefs: &Preferences,
     config: &settings::Configuration,
     binding: Option<&generation::ProviderBinding>,
+    expected_platform: Option<&str>,
 ) -> Result<generation::GenerationSettings> {
     let profile = if let Some(binding) = binding {
         let mut matching = config
             .profiles
             .iter()
             .filter(|profile| profile.submit_url == binding.submit_url);
-        matching
+        let found = matching
             .clone()
             .find(|profile| profile.id == binding.profile_id)
             .or_else(|| matching.next().filter(|_| matching.next().is_none()))
@@ -917,6 +1067,41 @@ fn batch_generation_settings(
                     format!(
                         "请在视频 API 设置中恢复或添加原提交地址的配置：{}",
                         binding.submit_url
+                    ),
+                )
+            })?;
+        if let Some(expected) = expected_platform {
+            if !found.platform_type.eq_ignore_ascii_case(expected) {
+                return Err(AppError::new(
+                    "config",
+                    format!(
+                        "当前项目已固定使用 {} 接口，任务绑定的 API 配置与项目模型不匹配",
+                        platform_label(expected)
+                    ),
+                ));
+            }
+        }
+        found
+    } else if let Some(expected) = expected_platform {
+        let id = config.active_profile_id_for(expected).ok_or_else(|| {
+            AppError::new(
+                "config",
+                format!(
+                    "请先在视频 API 设置中配置 {} 服务和密钥",
+                    platform_label(expected)
+                ),
+            )
+        })?;
+        config
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| {
+                AppError::new(
+                    "config",
+                    format!(
+                        "请先在视频 API 设置中配置 {} 服务和密钥",
+                        platform_label(expected)
                     ),
                 )
             })?
@@ -948,9 +1133,13 @@ fn generation_settings_for_profile(
         .unwrap_or_default();
     generation::GenerationSettings {
         profile_id: profile.id.clone(),
+        platform_type: profile.platform_type.clone(),
         submit_url: profile.submit_url.clone(),
         query_url: profile.query_url.clone(),
         resolutions,
+        model: profile.model.clone(),
+        audio: profile.audio,
+        watermark: profile.watermark,
         authorization: authorization(prefs, &profile.id),
     }
 }
@@ -1030,7 +1219,9 @@ async fn submit_generation(
     input: generation::GenerationInput,
 ) -> Result<generation::GenerationRecord> {
     let root = root_for(&state, &handle)?;
-    generation::submit(&root, &generation_settings(&app, Some(&profile_id))?, input).await
+    let expected = project_platform(&root)?;
+    let settings = generation_settings(&app, Some(&profile_id), Some(expected))?;
+    generation::submit(&root, &settings, input).await
 }
 #[tauri::command]
 async fn poll_generation(
@@ -1041,7 +1232,13 @@ async fn poll_generation(
 ) -> Result<generation::GenerationRecord> {
     let root = root_for(&state, &handle)?;
     let binding = generation::task_provider(&root, &task_id)?;
-    let settings = generation_settings(&app, binding.as_ref().map(|(id, _)| id.as_str()))?;
+    let expected = if binding.is_none() {
+        Some(project_platform(&root)?)
+    } else {
+        None
+    };
+    let settings =
+        generation_settings(&app, binding.as_ref().map(|(id, _)| id.as_str()), expected)?;
     if let Some((_, submit_url)) = binding {
         if settings.submit_url != submit_url {
             return Err(AppError::new(
@@ -1173,15 +1370,21 @@ fn create_batch_job(
     handle: String,
     input: batch::CreateBatchJobInput,
 ) -> Result<batch::BatchJob> {
-    let prefs = if input.job_type == "generation" {
+    let is_generation = input.job_type == "generation";
+    let prefs = if is_generation {
         read_prefs(&app)?
     } else {
         Preferences::default()
     };
     let config = configuration_from_preferences(&prefs);
     with_root(&state, &handle, |root| {
+        let expected = if is_generation {
+            Some(project_platform(root)?)
+        } else {
+            None
+        };
         batch::create_job(root, input, |binding| {
-            batch_generation_settings(&prefs, &config, binding)
+            batch_generation_settings(&prefs, &config, binding, expected)
         })
     })
 }
@@ -1235,10 +1438,11 @@ async fn advance_batch_jobs(
     handle: String,
 ) -> Result<batch::BatchAdvanceResult> {
     let root = root_for(&state, &handle)?;
+    let expected = project_platform(&root)?;
     batch::advance(&root, |binding| {
         let prefs = read_prefs(&app)?;
         let config = configuration_from_preferences(&prefs);
-        batch_generation_settings(&prefs, &config, binding)
+        batch_generation_settings(&prefs, &config, binding, Some(expected))
     })
     .await
 }

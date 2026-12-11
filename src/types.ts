@@ -1,3 +1,7 @@
+export type ProjectVideoModel = "h3" | "wan" | "seedance";
+export type SupportedVideoModel = "h3" | "wan";
+export type WanTaskMode = "first_frame" | "reference";
+
 export interface Project {
   handle: string;
   root: string;
@@ -6,6 +10,7 @@ export interface Project {
     name: string;
     formatVersion: number;
     layout: string;
+    videoModel?: ProjectVideoModel;
     libraries: { characters?: string; voices: string };
   };
   warning: string | null;
@@ -22,6 +27,7 @@ export interface Snapshot {
 export interface Recent {
   name: string;
   path: string;
+  videoModel?: ProjectVideoModel;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -41,12 +47,12 @@ export interface FrameVersion {
   archivedReference: string;
   archivedAt: string;
 }
-export type ApiPlatformType = "autodl";
+export type ApiPlatformType = "autodl" | "qianwen";
 
 export interface ApiProfile {
   id: string;
   name: string;
-  /** 平台类型；当前仅 AutoDL，预留即梦等 */
+  /** 平台类型；AutoDL（H3）或千问 HappyWan（Wan） */
   type: ApiPlatformType;
   /** 提交任务完整 URL，无默认 */
   submitUrl: string;
@@ -54,13 +60,20 @@ export interface ApiProfile {
   queryUrl: string;
   /** resolution 下拉选项，JSON 字符串数组 */
   resolutions: string;
-  /** 生成面板 seed 默认值 */
+  /** 生成面板 seed 默认值（仅 AutoDL） */
   defaultSeed: string;
+  /** 模型名称（仅千问 HappyWan，如 happywan / happywan-prime） */
+  model?: string;
+  /** 是否生成音轨（仅千问 HappyWan，默认 true） */
+  audio?: boolean;
+  /** 是否添加水印（仅千问 HappyWan，默认 false） */
+  watermark?: boolean;
   hasAuthorization: boolean;
 }
 export interface GenerationSettings {
   profiles: ApiProfile[];
   activeProfileId: string;
+  activeProfileIds?: Record<string, string>;
   defaultResolution: string;
 }
 export type AudioApiPlatformType = "autodl";
@@ -91,6 +104,7 @@ export interface GenerationInput {
   seed: number | null;
   imageRefs: string[];
   audioRefs: string[];
+  taskMode?: WanTaskMode;
 }
 export interface GenerationRecord {
   taskId: string;
@@ -131,6 +145,7 @@ export interface BatchJobItemInput {
   imageRefs: string[];
   audioRefs: string[];
   sourceTaskId?: string;
+  taskMode?: WanTaskMode;
 }
 export interface MergeShotInput {
   shotId: string;
@@ -172,6 +187,7 @@ export interface BatchJobItem {
   updatedAt: string;
   appliedAt: string | null;
   provider: GenerationProviderBinding | null;
+  taskMode?: WanTaskMode | null;
 }
 export interface BatchJob {
   jobId: string;

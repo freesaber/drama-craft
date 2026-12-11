@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   generationPromptIssues,
   hasSelectedVideo,
+  inferWanTaskMode,
   prepareGenerationSelection,
   regenerationSelections,
   replayGenerationReferences,
+  shotAudioInputs,
   shotGenerationPayload,
   shotImageInputs,
 } from "./generationInputs";
@@ -246,5 +248,114 @@ describe("generationInputs", () => {
     expect(
       shotGenerationPayload(card({ id: "S002", videoPrompt: "" }), episode),
     ).toBeNull();
+  });
+
+  it("handles Qianwen HappyWan @图/@音频 renumbering without @图1/@图10 collisions", () => {
+    const images = Array.from({ length: 10 }, (_, idx) => ({
+      reference: `img_${idx + 1}.png`,
+      label: `@图${idx + 1}`,
+    }));
+    const audios = [
+      { reference: "v1.wav", label: "@音频1" },
+      { reference: "v2.mp3", label: "@音频2" },
+    ];
+    const selectedImages = images.map((_, idx) => idx !== 1); // drop @图2
+    const selectedAudios = [false, true]; // drop @音频1
+    const prompt = [
+      "- @图1：首帧画面。",
+      "- @图2：移除的角色图。",
+      "- @图10：远景道具图。",
+      "- @音频1：移除音色。",
+      "- @音频2：保留音色。",
+      "以 @图1 作为首帧，保留 @图10 的纹路，使用 @音频2 音色说：「走吧。」",
+    ].join("\n");
+
+    const prepared = prepareGenerationSelection(
+      prompt,
+      images,
+      audios,
+      selectedImages,
+      selectedAudios,
+      "qianwen",
+    );
+    expect(prepared.imageRefs).toHaveLength(9);
+    expect(prepared.audioRefs).toEqual(["v2.mp3"]);
+    expect(prepared.prompt).toContain("以 @图1 作为首帧");
+    expect(prepared.prompt).toContain("保留 @图9 的纹路");
+    expect(prepared.prompt).toContain("使用 @音频1 音色");
+    expect(prepared.prompt).not.toContain("@图10");
+    expect(prepared.prompt).not.toContain("@音频2");
+    expect(generationPromptIssues(prepared.prompt, 9, 1, "qianwen")).toEqual(
+      [],
+    );
+    expect(generationPromptIssues("引用 @图3 和 @音频2", 2, 1, "qianwen")).toEqual([
+      { tag: "@图3", kind: "missing-reference" },
+      { tag: "@音频2", kind: "missing-reference" },
+    ]);
+  });
+
+  it("infers HappyWan task mode and supports 2..45s / -1 duration without seed", () => {
+    const ffShot = card({
+      id: "S001",
+      videoPrompt: "镜头缓慢推进。",
+      duration: "-1",
+      resolution: "720p横",
+      videoInputs: [
+        {
+          param: "first_frame",
+          tag: "@图1",
+          reference: "0001 首帧_S001.png",
+          kind: "image",
+        },
+      ],
+    });
+    expect(inferWanTaskMode(ffShot, 1, 0)).toBe("first_frame");
+    const ffPayload = shotGenerationPayload(ffShot, episode, {
+      platformType: "qianwen",
+      resolutions: ["720P横(16:9)"],
+      defaultSeed: "999",
+    });
+    expect(ffPayload).toMatchObject({
+      duration: -1,
+      resolution: "720P横(16:9)",
+      seed: null,
+      taskMode: "first_frame",
+    });
+
+    const refShot = card({
+      id: "S002",
+      videoPrompt: "以 @图1 作为首帧，使用 @音频1 音色。",
+      duration: "30",
+      resolution: "1080P竖(9:16)",
+      videoInputs: [
+        {
+          param: "reference_image",
+          tag: "@图1",
+          reference: "frame.png",
+          kind: "image",
+        },
+        {
+          param: "reference_audio",
+          tag: "@音频1",
+          reference: "voice.wav",
+          kind: "audio",
+        },
+      ],
+    });
+    expect(shotImageInputs(refShot, episode, 50, "qianwen")).toEqual([
+      { reference: "frame.png", label: "@图1" },
+    ]);
+    expect(shotAudioInputs(refShot, episode, 10, "qianwen")).toEqual([
+      { reference: "voice.wav", label: "@音频1" },
+    ]);
+    const refPayload = shotGenerationPayload(refShot, episode, {
+      platformType: "qianwen",
+      resolutions: ["1080P竖(9:16)"],
+    });
+    expect(refPayload).toMatchObject({
+      duration: 30,
+      taskMode: "reference",
+      seed: null,
+    });
   });
 });

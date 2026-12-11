@@ -4,6 +4,8 @@ import { api, errorMessage } from "./api";
 import { withMediaRevision } from "./mediaUrl";
 import {
   generationPromptIssues,
+  inferWanTaskMode,
+  isValidDurationForPlatform,
   mediaKind,
   prepareGenerationSelection,
   regenerationSelections,
@@ -34,6 +36,7 @@ import type {
   GenerationRecord,
   Project,
   ShotCard,
+  WanTaskMode,
 } from "./types";
 
 function Thumbnail({
@@ -95,6 +98,8 @@ const running = (status: string) =>
     "failed",
     "error",
     "cancelled",
+    "canceled",
+    "unknown",
     "download_failed",
   ].includes(status.toLowerCase());
 
@@ -105,6 +110,7 @@ interface GenerationReviewRequest {
   duration: number;
   resolution: string;
   seedOverride?: string;
+  taskMode?: WanTaskMode;
   regeneration: boolean;
 }
 
@@ -180,30 +186,35 @@ export default function GenerationPanel({
     setDeleteTarget(null);
   }, [card.id, document]);
 
+  const platformType = videoWorkflow.platformType;
+  const isQianwen = platformType === "qianwen";
+
   const imageInputs = useMemo(
-    () => shotImageInputs(card, episode, videoWorkflow.maxImages),
-    [card, episode, videoWorkflow.maxImages],
+    () => shotImageInputs(card, episode, videoWorkflow.maxImages, platformType),
+    [card, episode, videoWorkflow.maxImages, platformType],
   );
   const audioInputs = useMemo(
-    () => shotAudioInputs(card, episode),
-    [card, episode],
+    () => shotAudioInputs(card, episode, videoWorkflow.maxAudios, platformType),
+    [card, episode, videoWorkflow.maxAudios, platformType],
   );
   const reviewApiChoices = useMemo(
     () =>
       videoApiProfiles.map((profile) => {
-        const options = optionsFromProfile(profile);
+        const options = optionsFromProfile(profile, platformType);
         const ready =
           profile.hasAuthorization &&
           Boolean(profile.submitUrl.trim()) &&
           Boolean(profile.queryUrl.trim()) &&
-          options.resolutions.length > 0;
+          options.resolutions.length > 0 &&
+          (profile.type !== "qianwen" || Boolean(profile.model?.trim()));
         return { profile, options, ready };
       }),
-    [videoApiProfiles],
+    [videoApiProfiles, platformType],
   );
   const reviewApi = reviewApiChoices.find(
     ({ profile, ready }) => ready && profile.id === reviewRequest?.profileId,
   );
+  const reviewOptions = reviewApi?.options ?? videoWorkflow;
   const reviewResolutions = reviewApi?.options.resolutions ?? [];
   const reviewResolution =
     alignResolutionOption(reviewRequest?.resolution ?? "", reviewResolutions) ??
@@ -212,14 +223,21 @@ export default function GenerationPanel({
     reviewRequest?.seedOverride ?? reviewApi?.options.defaultSeed ?? "";
   const selectedImageCount = reviewImages.filter(Boolean).length;
   const selectedAudioCount = reviewAudios.filter(Boolean).length;
+  const canUseFirstFrameMode =
+    isQianwen && selectedImageCount === 1 && selectedAudioCount === 0;
+  const effectiveWanTaskMode: WanTaskMode =
+    canUseFirstFrameMode && reviewRequest?.taskMode === "first_frame"
+      ? "first_frame"
+      : "reference";
   const reviewIssues = useMemo(
     () =>
       generationPromptIssues(
         reviewPrompt,
         selectedImageCount,
         selectedAudioCount,
+        platformType,
       ),
-    [reviewPrompt, selectedImageCount, selectedAudioCount],
+    [reviewPrompt, selectedImageCount, selectedAudioCount, platformType],
   );
   const loadHistory = async () => {
     const records = await api.generationHistory(
@@ -260,12 +278,12 @@ export default function GenerationPanel({
             setTask((current) => (current ? { ...current } : current));
           }
         });
-    }, 3000);
+    }, isQianwen ? 5000 : 3000);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [task, project.handle]);
+  }, [task, project.handle, isQianwen]);
 
   const openReview = (
     prompt: string,
@@ -289,14 +307,23 @@ export default function GenerationPanel({
       reviewAudioAssets,
       images,
       audios,
+      platformType,
     );
+    const chosenImages = images.filter(Boolean).length;
+    const chosenAudios = audios.filter(Boolean).length;
     setReviewBasePrompt(prompt);
     setReviewImageInputs(reviewImageAssets);
     setReviewAudioInputs(reviewAudioAssets);
     setReviewImages(images);
     setReviewAudios(audios);
     setReviewPrompt(preservePrompt ? prompt : prepared.prompt);
-    setReviewRequest({ ...request, profileId: defaultApi?.profile.id ?? "" });
+    setReviewRequest({
+      ...request,
+      profileId: defaultApi?.profile.id ?? "",
+      taskMode: isQianwen
+        ? (request.taskMode ?? inferWanTaskMode(card, chosenImages, chosenAudios))
+        : undefined,
+    });
     setError("");
     setReviewOpen(true);
   };
@@ -314,7 +341,12 @@ export default function GenerationPanel({
   };
 
   const openRegenerationReview = (record: GenerationRecord) => {
-    const selected = regenerationSelections(imageInputs, audioInputs, record);
+    const selected = regenerationSelections(
+      imageInputs,
+      audioInputs,
+      record,
+      platformType,
+    );
     openReview(
       record.prompt,
       imageInputs,
@@ -341,12 +373,13 @@ export default function GenerationPanel({
         reviewAudioInputs,
         images,
         audios,
+        platformType,
       ).prompt,
     );
   };
 
   const setReviewImage = (index: number, selected: boolean) => {
-    if (index === 0) return;
+    if (!isQianwen && index === 0) return;
     const next = reviewImages.map((value, current) =>
       current === index ? selected : value,
     );
@@ -368,9 +401,14 @@ export default function GenerationPanel({
     setError("");
     try {
       const { duration } = reviewRequest;
-      const submittedSeed = reviewSeed ? Number(reviewSeed) : null;
-      if (!Number.isInteger(duration) || duration < 1 || duration > 15)
-        throw new Error(ui.generation.invalidDuration);
+      const submittedSeed =
+        reviewOptions.supportsSeed && reviewSeed ? Number(reviewSeed) : null;
+      if (!isValidDurationForPlatform(duration, platformType))
+        throw new Error(
+          isQianwen
+            ? ui.generation.invalidWanDuration
+            : ui.generation.invalidDuration,
+        );
       if (submittedSeed !== null && !Number.isSafeInteger(submittedSeed))
         throw new Error(ui.generation.invalidSeed);
       const next = await api.submitGeneration(
@@ -389,6 +427,7 @@ export default function GenerationPanel({
           audioRefs: reviewAudioInputs
             .filter((_, index) => reviewAudios[index] !== false)
             .map((item) => item.reference),
+          taskMode: isQianwen ? effectiveWanTaskMode : undefined,
         },
       );
       setReviewOpen(false);
@@ -473,17 +512,19 @@ export default function GenerationPanel({
           <div className="generation-parameters">
             {renderField("duration")}
             {renderField("resolution")}
-            <label className="board-field">
-              <span>{ui.generation.seed}</span>
-              <input
-                inputMode="numeric"
-                value={seedOverride ?? videoWorkflow.defaultSeed}
-                placeholder={ui.generation.randomSeed}
-                onChange={(event) =>
-                  setSeedOverride(event.target.value.replace(/[^0-9]/g, ""))
-                }
-              />
-            </label>
+            {videoWorkflow.supportsSeed && (
+              <label className="board-field">
+                <span>{ui.generation.seed}</span>
+                <input
+                  inputMode="numeric"
+                  value={seedOverride ?? videoWorkflow.defaultSeed}
+                  placeholder={ui.generation.randomSeed}
+                  onChange={(event) =>
+                    setSeedOverride(event.target.value.replace(/[^0-9]/g, ""))
+                  }
+                />
+              </label>
+            )}
           </div>
         </div>
       </div>
@@ -511,7 +552,10 @@ export default function GenerationPanel({
                 <Thumbnail
                   project={project}
                   document={document}
-                  item={{ ...item, label: `图 ${index + 1}` }}
+                  item={{
+                    ...item,
+                    label: isQianwen ? `@图${index + 1}` : `图 ${index + 1}`,
+                  }}
                   refreshKey={refreshKey}
                   onOpen={() => setPreview(item)}
                 />
@@ -523,7 +567,9 @@ export default function GenerationPanel({
             <>
               <div className="generation-section-title audio-title">
                 <span>{ui.generation.referenceAudios}</span>
-                <small>{audioInputs.length}/3</small>
+                <small>
+                  {audioInputs.length}/{videoWorkflow.maxAudios}
+                </small>
               </div>
               <div className="generation-thumbs">
                 {audioInputs.map((item, index) => (
@@ -534,7 +580,11 @@ export default function GenerationPanel({
                     <Thumbnail
                       project={project}
                       document={document}
-                      item={item}
+                      item={
+                        isQianwen
+                          ? { ...item, label: `@音频${index + 1}` }
+                          : item
+                      }
                       refreshKey={refreshKey}
                       onOpen={() => setPreview(item)}
                     />
@@ -577,7 +627,7 @@ export default function GenerationPanel({
               submitting ||
               !!(task && running(task.status)) ||
               !card.fields.videoPrompt.value.trim() ||
-              !imageInputs.length
+              (!isQianwen && !imageInputs.length)
             }
             onClick={openSubmissionReview}
           >
@@ -609,7 +659,8 @@ export default function GenerationPanel({
                       {new Date(record.createdAt).toLocaleString("zh-CN")}
                     </strong>
                     <small>
-                      {record.duration} 秒 · {record.resolution} ·{" "}
+                      {ui.generation.durationLabel(record.duration)} ·{" "}
+                      {record.resolution} ·{" "}
                       {ui.generation.status(record.status)}
                     </small>
                     {record.error && (
@@ -842,8 +893,12 @@ export default function GenerationPanel({
             </h2>
             <p className="generation-review-hint">
               {reviewRequest.regeneration
-                ? ui.generation.regenerationReviewHint
-                : ui.generation.reviewHint}
+                ? isQianwen
+                  ? ui.generation.wanRegenerationReviewHint
+                  : ui.generation.regenerationReviewHint
+                : isQianwen
+                  ? ui.generation.wanReviewHint
+                  : ui.generation.reviewHint}
             </p>
             <div className="generation-review-parameters">
               <label className="generation-review-api">
@@ -888,13 +943,22 @@ export default function GenerationPanel({
                     )
                   }
                 >
-                  {Array.from({ length: 15 }, (_, index) => index + 1).map(
-                    (value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ),
+                  {reviewOptions.supportsAutoDuration && (
+                    <option value="-1">{ui.generation.autoDuration}</option>
                   )}
+                  {Array.from(
+                    {
+                      length:
+                        reviewOptions.maxDuration -
+                        reviewOptions.minDuration +
+                        1,
+                    },
+                    (_, index) => index + reviewOptions.minDuration,
+                  ).map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label>
@@ -919,21 +983,52 @@ export default function GenerationPanel({
                   ))}
                 </select>
               </label>
-              <label>
-                <span>{ui.generation.seed}</span>
-                <input
-                  inputMode="numeric"
-                  value={reviewSeed}
-                  placeholder={ui.generation.randomSeed}
-                  disabled={submitting}
-                  onChange={(event) => {
-                    const value = event.target.value.replace(/[^0-9]/g, "");
-                    setReviewRequest((current) =>
-                      current ? { ...current, seedOverride: value } : current,
-                    );
-                  }}
-                />
-              </label>
+              {reviewOptions.supportsSeed && (
+                <label>
+                  <span>{ui.generation.seed}</span>
+                  <input
+                    inputMode="numeric"
+                    value={reviewSeed}
+                    placeholder={ui.generation.randomSeed}
+                    disabled={submitting}
+                    onChange={(event) => {
+                      const value = event.target.value.replace(/[^0-9]/g, "");
+                      setReviewRequest((current) =>
+                        current ? { ...current, seedOverride: value } : current,
+                      );
+                    }}
+                  />
+                </label>
+              )}
+              {isQianwen && selectedImageCount > 0 && (
+                <label title={ui.generation.wanFirstFrameHint}>
+                  <span>{ui.generation.wanTaskMode}</span>
+                  <select
+                    value={effectiveWanTaskMode}
+                    disabled={submitting || !canUseFirstFrameMode}
+                    onChange={(event) =>
+                      setReviewRequest((current) =>
+                        current
+                          ? {
+                              ...current,
+                              taskMode: event.target.value as WanTaskMode,
+                            }
+                          : current,
+                      )
+                    }
+                  >
+                    <option value="reference">
+                      {ui.generation.wanModeReference}
+                    </option>
+                    <option
+                      value="first_frame"
+                      disabled={!canUseFirstFrameMode}
+                    >
+                      {ui.generation.wanModeFirstFrame}
+                    </option>
+                  </select>
+                </label>
+              )}
             </div>
             <div className="generation-review-layout">
               <div className="generation-review-assets">
@@ -958,7 +1053,7 @@ export default function GenerationPanel({
                           type="checkbox"
                           aria-label={`${ui.generation.referenceImages} ${index + 1}`}
                           checked={selected}
-                          disabled={index === 0 || submitting}
+                          disabled={(!isQianwen && index === 0) || submitting}
                           onChange={(event) =>
                             setReviewImage(index, event.target.checked)
                           }
@@ -966,7 +1061,12 @@ export default function GenerationPanel({
                         <Thumbnail
                           project={project}
                           document={document}
-                          item={{ ...item, label: `图 ${index + 1}` }}
+                          item={{
+                            ...item,
+                            label: isQianwen
+                              ? `@图${index + 1}`
+                              : `图 ${index + 1}`,
+                          }}
                           refreshKey={refreshKey}
                           onOpen={() => setPreview(item)}
                         />
@@ -975,13 +1075,18 @@ export default function GenerationPanel({
                             {item.reference.replace(/.*[/\\]/, "")}
                           </strong>
                           <small>
-                            {index === 0
+                            {!isQianwen && index === 0
                               ? ui.generation.firstFrameLocked
                               : selected
-                                ? ui.generation.renumberedPicture(
-                                    index + 1,
-                                    nextSlot,
-                                  )
+                                ? isQianwen
+                                  ? ui.generation.wanRenumberedPicture(
+                                      index + 1,
+                                      nextSlot,
+                                    )
+                                  : ui.generation.renumberedPicture(
+                                      index + 1,
+                                      nextSlot,
+                                    )
                                 : ui.generation.notSubmitted}
                           </small>
                         </div>
@@ -1020,7 +1125,12 @@ export default function GenerationPanel({
                             <Thumbnail
                               project={project}
                               document={document}
-                              item={{ ...item, label: `音 ${index + 1}` }}
+                              item={{
+                                ...item,
+                                label: isQianwen
+                                  ? `@音频${index + 1}`
+                                  : `音 ${index + 1}`,
+                              }}
                               refreshKey={refreshKey}
                               onOpen={() => setPreview(item)}
                             />
@@ -1030,10 +1140,15 @@ export default function GenerationPanel({
                               </strong>
                               <small>
                                 {selected
-                                  ? ui.generation.renumberedAudio(
-                                      index + 1,
-                                      nextSlot,
-                                    )
+                                  ? isQianwen
+                                    ? ui.generation.wanRenumberedAudio(
+                                        index + 1,
+                                        nextSlot,
+                                      )
+                                    : ui.generation.renumberedAudio(
+                                        index + 1,
+                                        nextSlot,
+                                      )
                                   : ui.generation.notSubmitted}
                               </small>
                             </div>
@@ -1089,7 +1204,7 @@ export default function GenerationPanel({
                   !reviewApi ||
                   !reviewResolution ||
                   !reviewPrompt.trim() ||
-                  selectedImageCount < 1 ||
+                  (!isQianwen && selectedImageCount < 1) ||
                   reviewIssues.length > 0
                 }
                 onClick={() => void submit()}

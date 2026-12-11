@@ -13,13 +13,29 @@ use std::{
 
 const DATABASE_NAME: &str = "generations.sqlite3";
 
+fn default_platform_type() -> String {
+    "autodl".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerationSettings {
     pub profile_id: String,
+    #[serde(default = "default_platform_type")]
+    pub platform_type: String,
     pub submit_url: String,
     pub query_url: String,
     pub resolutions: Vec<String>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_true")]
+    pub audio: bool,
+    #[serde(default)]
+    pub watermark: bool,
     pub authorization: String,
 }
 
@@ -36,6 +52,10 @@ impl GenerationSettings {
             profile_id: self.profile_id.clone(),
             submit_url: self.submit_url.clone(),
         }
+    }
+
+    pub fn is_qianwen(&self) -> bool {
+        self.platform_type.eq_ignore_ascii_case("qianwen")
     }
 }
 
@@ -58,11 +78,13 @@ pub struct GenerationInput {
     pub document: String,
     pub shot_id: String,
     pub prompt: String,
-    pub duration: u8,
+    pub duration: i16,
     pub resolution: String,
     pub seed: Option<i64>,
     pub image_refs: Vec<String>,
     pub audio_refs: Vec<String>,
+    #[serde(default)]
+    pub task_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,7 +95,7 @@ pub struct GenerationRecord {
     pub shot_id: String,
     pub status: String,
     pub prompt: String,
-    pub duration: u8,
+    pub duration: i16,
     pub resolution: String,
     pub seed: Option<i64>,
     pub image_refs: Vec<String>,
@@ -160,6 +182,7 @@ pub(crate) fn open_database(root: &Path) -> Result<Connection> {
     );
     let _ = connection.execute("ALTER TABLE batch_job_items ADD COLUMN profile_id TEXT", []);
     let _ = connection.execute("ALTER TABLE batch_job_items ADD COLUMN submit_url TEXT", []);
+    let _ = connection.execute("ALTER TABLE batch_job_items ADD COLUMN task_mode TEXT", []);
     let has_applied_at = connection
         .prepare("PRAGMA table_info(batch_job_items)")
         .and_then(|mut statement| {
@@ -321,6 +344,8 @@ pub fn delete(root: &Path, document: &str, shot_id: &str, task_id: &str) -> Resu
             | "failed"
             | "error"
             | "cancelled"
+            | "canceled"
+            | "unknown"
             | "download_failed"
     ) {
         return Err(AppError::new("generation", "生成中的版本不能删除"));
@@ -491,12 +516,32 @@ fn result_endpoint(settings: &GenerationSettings, task_id: &str) -> Result<Strin
     ))
 }
 
+fn formatted_authorization(settings: &GenerationSettings) -> String {
+    let trimmed = settings.authorization.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if settings.is_qianwen() {
+        let has_bearer = trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "));
+        if has_bearer {
+            trimmed.to_owned()
+        } else {
+            format!("Bearer {trimmed}")
+        }
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn client(settings: &GenerationSettings) -> Result<Client> {
     let mut headers = header::HeaderMap::new();
-    if !settings.authorization.trim().is_empty() {
+    let auth = formatted_authorization(settings);
+    if !auth.is_empty() {
         headers.insert(
             header::AUTHORIZATION,
-            header::HeaderValue::from_str(settings.authorization.trim())
+            header::HeaderValue::from_str(&auth)
                 .map_err(|_| AppError::new("config", "Authorization 内容无效"))?,
         );
     }
@@ -505,6 +550,83 @@ fn client(settings: &GenerationSettings) -> Result<Client> {
         .no_proxy()
         .build()
         .map_err(|e| AppError::new("network", e.to_string()))
+}
+
+fn download_client(settings: &GenerationSettings) -> Result<Client> {
+    if settings.is_qianwen() {
+        // Qianwen returns Aliyun OSS signed URLs; forwarding Authorization causes OSS 400/403.
+        Client::builder()
+            .no_proxy()
+            .build()
+            .map_err(|e| AppError::new("network", e.to_string()))
+    } else {
+        client(settings)
+    }
+}
+
+const QIANWEN_MAX_IMAGE_BYTES: usize = 30 * 1024 * 1024;
+const QIANWEN_MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
+
+fn qianwen_media_mime(path: &Path, is_audio: bool, reference: &str) -> Result<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if is_audio {
+        match ext.as_str() {
+            "wav" => Ok("audio/wav"),
+            "mp3" => Ok("audio/mpeg"),
+            _ => Err(AppError::new(
+                "media",
+                format!("千问 HappyWan 参考音频仅支持 WAV 或 MP3 格式：{reference}"),
+            )),
+        }
+    } else {
+        match ext.as_str() {
+            "jpg" | "jpeg" => Ok("image/jpeg"),
+            "png" => Ok("image/png"),
+            "bmp" => Ok("image/bmp"),
+            "webp" => Ok("image/webp"),
+            "gif" => Ok("image/gif"),
+            _ => Err(AppError::new(
+                "media",
+                format!("千问 HappyWan 参考图片不支持该格式：{reference}"),
+            )),
+        }
+    }
+}
+
+fn qianwen_media(root: &Path, document: &str, reference: &str, is_audio: bool) -> Result<String> {
+    if reference.starts_with("https://")
+        || reference.starts_with("http://")
+        || reference.starts_with("oss://")
+    {
+        return Ok(reference.to_owned());
+    }
+    let media = storage::resolve_media(root, document, reference)?;
+    let path = media
+        .path
+        .ok_or_else(|| AppError::new("media", format!("参考素材不存在：{reference}")))?;
+    let path = Path::new(&path);
+    let media_mime = qianwen_media_mime(path, is_audio, reference)?;
+    let bytes = fs::read(path)?;
+    let limit = if is_audio {
+        QIANWEN_MAX_AUDIO_BYTES
+    } else {
+        QIANWEN_MAX_IMAGE_BYTES
+    };
+    if bytes.len() > limit {
+        let limit_mb = limit / (1024 * 1024);
+        return Err(AppError::new(
+            "media",
+            format!("参考素材超过千问 HappyWan {limit_mb} MB 大小限制：{reference}"),
+        ));
+    }
+    Ok(format!(
+        "data:{media_mime};base64,{}",
+        STANDARD.encode(bytes)
+    ))
 }
 
 fn mime(path: &Path) -> Result<&'static str> {
@@ -564,8 +686,87 @@ async fn envelope(response: reqwest::Response) -> Result<Value> {
     Ok(value)
 }
 
+async fn qianwen_envelope(response: reqwest::Response) -> Result<Value> {
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| AppError::new("network", e.to_string()))?;
+    let parsed = serde_json::from_str::<Value>(&text).ok();
+    if !status.is_success() {
+        if let Some(value) = parsed {
+            let code = value
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !code.is_empty() || !message.is_empty() {
+                let detail = match (code.is_empty(), message.is_empty()) {
+                    (false, false) => format!("{code}：{message}"),
+                    (false, true) => code.to_owned(),
+                    (true, false) => message.to_owned(),
+                    (true, true) => text.clone(),
+                };
+                return Err(AppError::new(
+                    "api",
+                    format!("千问 API 返回 {status}：{detail}"),
+                ));
+            }
+        }
+        return Err(AppError::new(
+            "api",
+            format!("千问 API 返回 {status}：{text}"),
+        ));
+    }
+    let value =
+        parsed.ok_or_else(|| AppError::new("api", format!("API 返回内容不是 JSON：{text}")))?;
+    let code = value
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !code.is_empty() {
+        let message = value.get("message").and_then(Value::as_str).unwrap_or(code);
+        return Err(AppError::new("api", format!("{code}：{message}")));
+    }
+    Ok(value)
+}
+
+fn qianwen_output_error(output: &Value, default_message: &str) -> String {
+    let code = output
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let message = output
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match (code.is_empty(), message.is_empty()) {
+        (false, false) => format!("{code}：{message}"),
+        (false, true) => code.to_owned(),
+        (true, false) => message.to_owned(),
+        (true, true) => default_message.to_owned(),
+    }
+}
+
+fn normalize_qianwen_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "PENDING" => "pending",
+        "RUNNING" => "running",
+        "SUCCEEDED" => "completed",
+        "FAILED" => "failed",
+        "CANCELED" | "CANCELLED" => "cancelled",
+        "UNKNOWN" => "unknown",
+        _ => "running",
+    }
+}
+
 fn resolution_prefix_match(shot: &str, item: &str) -> bool {
-    match item.strip_prefix(shot) {
+    let shot_lower = shot.to_ascii_lowercase();
+    let item_lower = item.to_ascii_lowercase();
+    match item_lower.strip_prefix(&shot_lower) {
         Some(rest) => {
             rest.is_empty()
                 || rest.starts_with('(')
@@ -590,6 +791,12 @@ pub(crate) fn resolve_resolution(value: &str, resolutions: &[String]) -> Result<
     if let Some(exact) = resolutions.iter().find(|item| item.as_str() == shot) {
         return Ok(exact.clone());
     }
+    if let Some(exact_ci) = resolutions
+        .iter()
+        .find(|item| item.eq_ignore_ascii_case(shot))
+    {
+        return Ok(exact_ci.clone());
+    }
     let prefixed: Vec<&String> = resolutions
         .iter()
         .filter(|item| resolution_prefix_match(shot, item))
@@ -605,6 +812,15 @@ pub(crate) fn resolve_resolution(value: &str, resolutions: &[String]) -> Result<
             .unwrap_or(prefixed[0])
             .clone());
     }
+    if let Ok(target) = crate::settings::parse_happywan_resolution(shot) {
+        if let Some(matched) = resolutions.iter().find(|item| {
+            crate::settings::parse_happywan_resolution(item)
+                .map(|parsed| parsed == target)
+                .unwrap_or(false)
+        }) {
+            return Ok(matched.clone());
+        }
+    }
     Err(AppError::new(
         "input",
         "视频分辨率不在当前 API 配置的 resolution 列表中",
@@ -616,6 +832,9 @@ pub async fn submit(
     settings: &GenerationSettings,
     input: GenerationInput,
 ) -> Result<GenerationRecord> {
+    if settings.is_qianwen() {
+        return submit_qianwen(root, settings, input).await;
+    }
     if input.prompt.trim().is_empty() || input.prompt.chars().count() > 20_000 {
         return Err(AppError::new("input", "视频提示词须为 1—20000 个字符"));
     }
@@ -666,6 +885,166 @@ pub async fn submit(
         .unwrap_or("submitted")
         .to_owned();
     let remote_url = result_url(data);
+    persist_submitted_record(
+        root,
+        settings,
+        &input,
+        &task_id,
+        &status,
+        &resolution,
+        input.seed,
+        remote_url,
+        None,
+    )
+    .await
+}
+
+async fn submit_qianwen(
+    root: &Path,
+    settings: &GenerationSettings,
+    input: GenerationInput,
+) -> Result<GenerationRecord> {
+    let model = settings.model.trim();
+    if model.is_empty() {
+        return Err(AppError::new(
+            "config",
+            "请先在视频 API 设置中填写千问模型名称（如 happywan 或 happywan-prime）",
+        ));
+    }
+    if input.prompt.trim().is_empty() || input.prompt.chars().count() > 25_000 {
+        return Err(AppError::new("input", "视频提示词须为 1—25000 个字符"));
+    }
+    if input.duration != -1 && !(2..=45).contains(&input.duration) {
+        return Err(AppError::new(
+            "input",
+            "千问 HappyWan 视频时长须为 -1（智能时长）或 2—45 秒",
+        ));
+    }
+    let resolution = resolve_resolution(&input.resolution, &settings.resolutions)?;
+    let (hw_resolution, hw_ratio) = crate::settings::parse_happywan_resolution(&resolution)?;
+    if input.image_refs.len() > 50 || input.audio_refs.len() > 10 {
+        return Err(AppError::new(
+            "input",
+            "千问 HappyWan 最多支持 50 张参考图、10 段参考音频",
+        ));
+    }
+    let use_first_frame = input
+        .task_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("first_frame"));
+    if use_first_frame && (input.image_refs.len() != 1 || !input.audio_refs.is_empty()) {
+        return Err(AppError::new(
+            "input",
+            "首帧模式（first_frame）仅支持 1 张首帧图，且不能与多图或音频参考混用",
+        ));
+    }
+    let mut media = Vec::new();
+    let mut has_oss_url = false;
+    if use_first_frame {
+        let url = qianwen_media(root, &input.document, &input.image_refs[0], false)?;
+        has_oss_url |= url.starts_with("oss://");
+        media.push(json!({ "type": "first_frame", "url": url }));
+    } else {
+        for reference in &input.image_refs {
+            let url = qianwen_media(root, &input.document, reference, false)?;
+            has_oss_url |= url.starts_with("oss://");
+            media.push(json!({ "type": "reference_image", "url": url }));
+        }
+        for reference in &input.audio_refs {
+            let url = qianwen_media(root, &input.document, reference, true)?;
+            has_oss_url |= url.starts_with("oss://");
+            media.push(json!({ "type": "reference_audio", "url": url }));
+        }
+    }
+    let reference_task_type = if use_first_frame || media.is_empty() {
+        "auto"
+    } else {
+        "reference"
+    };
+    let mut input_obj = json!({ "prompt": input.prompt });
+    if !media.is_empty() {
+        input_obj["media"] = Value::Array(media);
+    }
+    let body = json!({
+        "model": model,
+        "input": input_obj,
+        "parameters": {
+            "reference_task_type": reference_task_type,
+            "resolution": hw_resolution,
+            "ratio": hw_ratio,
+            "duration": input.duration,
+            "audio": settings.audio,
+            "watermark": settings.watermark,
+        }
+    });
+    let mut request = client(settings)?
+        .post(submit_endpoint(settings)?)
+        .header("X-DashScope-Async", "enable")
+        .json(&body);
+    if has_oss_url {
+        request = request.header("X-DashScope-OssResourceResolve", "enable");
+    }
+    let value = qianwen_envelope(
+        request
+            .send()
+            .await
+            .map_err(|e| AppError::new("network", e.to_string()))?,
+    )
+    .await?;
+    let output = value
+        .get("output")
+        .ok_or_else(|| AppError::new("api", "千问 API 返回内容缺少 output"))?;
+    let task_id = output
+        .get("task_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::new("api", "提交成功，但返回内容缺少 output.task_id"))?
+        .to_owned();
+    let raw_status = output
+        .get("task_status")
+        .and_then(Value::as_str)
+        .unwrap_or("PENDING");
+    let normalized = normalize_qianwen_status(raw_status);
+    let (status, error) = match normalized {
+        "failed" => ("failed", Some(qianwen_output_error(output, "视频生成失败"))),
+        "unknown" => ("failed", Some("任务不存在或状态未知（UNKNOWN）".to_owned())),
+        "cancelled" => (
+            "cancelled",
+            Some(qianwen_output_error(output, "任务已取消")),
+        ),
+        other => (other, None),
+    };
+    let remote_url = output
+        .get("video_url")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    persist_submitted_record(
+        root,
+        settings,
+        &input,
+        &task_id,
+        status,
+        &resolution,
+        None,
+        remote_url,
+        error,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_submitted_record(
+    root: &Path,
+    settings: &GenerationSettings,
+    input: &GenerationInput,
+    task_id: &str,
+    status: &str,
+    resolution: &str,
+    seed: Option<i64>,
+    remote_url: Option<String>,
+    error: Option<String>,
+) -> Result<GenerationRecord> {
     let now = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
     {
         let mut connection = database(root)?;
@@ -676,8 +1055,8 @@ pub async fn submit(
             .execute(
                 "INSERT OR REPLACE INTO generations
              (task_id, document, shot_id, status, prompt, duration, resolution, seed,
-              image_refs, audio_refs, remote_url, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+              image_refs, audio_refs, remote_url, error, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
                 params![
                     task_id,
                     input.document,
@@ -686,31 +1065,34 @@ pub async fn submit(
                     input.prompt,
                     input.duration,
                     resolution,
-                    input.seed,
+                    seed,
                     serde_json::to_string(&input.image_refs).unwrap_or_default(),
                     serde_json::to_string(&input.audio_refs).unwrap_or_default(),
                     remote_url,
+                    error,
                     now,
                 ],
             )
             .map_err(|e| AppError::new("database", e.to_string()))?;
-        transaction.execute(
-        "INSERT OR REPLACE INTO generation_providers (task_id, profile_id, base_url) VALUES (?1, ?2, ?3)",
-        params![task_id, settings.profile_id, settings.submit_url],
-    ).map_err(|e| AppError::new("database", e.to_string()))?;
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO generation_providers (task_id, profile_id, base_url) VALUES (?1, ?2, ?3)",
+                params![task_id, settings.profile_id, settings.submit_url],
+            )
+            .map_err(|e| AppError::new("database", e.to_string()))?;
         transaction
             .commit()
             .map_err(|e| AppError::new("database", e.to_string()))?;
     }
-    let record = get(root, &task_id)?;
+    let record = get(root, task_id)?;
     if matches!(
         status.to_ascii_lowercase().as_str(),
         "completed" | "success" | "succeeded"
     ) {
         if let Some(url) = record.remote_url.clone() {
-            let (stored_status, local_file, error) =
+            let (stored_status, local_file, download_error) =
                 match download(root, settings, &record, &url).await {
-                    Ok(file) => (status, Some(file), None),
+                    Ok(file) => (status.to_owned(), Some(file), None),
                     Err(e) => ("download_failed".into(), None, Some(e.message)),
                 };
             database(root)?
@@ -721,14 +1103,14 @@ pub async fn submit(
                         task_id,
                         stored_status,
                         local_file,
-                        error,
+                        download_error,
                         Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
                     ],
                 )
                 .map_err(|e| AppError::new("database", e.to_string()))?;
         }
     }
-    get(root, &task_id)
+    get(root, task_id)
 }
 
 fn result_url(data: &Value) -> Option<String> {
@@ -812,7 +1194,7 @@ async fn download(
         .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
     let timestamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
     let stem = video_stem(&document, &record.shot_id, &timestamp);
-    let mut response = client(settings)?
+    let mut response = download_client(settings)?
         .get(url)
         .send()
         .await
@@ -844,6 +1226,9 @@ pub async fn poll(
     if existing.status == "completed" && existing.local_file.is_some() {
         return Ok(existing);
     }
+    if settings.is_qianwen() {
+        return poll_qianwen(root, settings, task_id, &existing).await;
+    }
     let value = envelope(
         client(settings)?
             .get(result_endpoint(settings, task_id)?)
@@ -859,7 +1244,7 @@ pub async fn poll(
         .unwrap_or("processing");
     let failed = matches!(
         status.to_ascii_lowercase().as_str(),
-        "failed" | "error" | "cancelled"
+        "failed" | "error" | "cancelled" | "canceled"
     );
     let remote_url = result_url(data);
     let mut local_file = existing.local_file.clone();
@@ -891,6 +1276,73 @@ pub async fn poll(
         "download_failed"
     } else {
         status
+    };
+    database(root)?
+        .execute(
+            "UPDATE generations SET status = ?2, remote_url = ?3, local_file = ?4,
+                    error = ?5, updated_at = ?6 WHERE task_id = ?1",
+            params![
+                task_id,
+                stored_status,
+                remote_url,
+                local_file,
+                error,
+                Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
+            ],
+        )
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    get(root, task_id)
+}
+
+async fn poll_qianwen(
+    root: &Path,
+    settings: &GenerationSettings,
+    task_id: &str,
+    existing: &GenerationRecord,
+) -> Result<GenerationRecord> {
+    let value = qianwen_envelope(
+        client(settings)?
+            .get(result_endpoint(settings, task_id)?)
+            .send()
+            .await
+            .map_err(|e| AppError::new("network", e.to_string()))?,
+    )
+    .await?;
+    let output = value
+        .get("output")
+        .ok_or_else(|| AppError::new("api", "千问查询返回缺少 output"))?;
+    let raw_status = output
+        .get("task_status")
+        .and_then(Value::as_str)
+        .unwrap_or("RUNNING");
+    let normalized = normalize_qianwen_status(raw_status);
+    let remote_url = output
+        .get("video_url")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let mut local_file = existing.local_file.clone();
+    let mut error = match normalized {
+        "failed" => Some(qianwen_output_error(output, "视频生成失败")),
+        "unknown" => Some("任务不存在或已超过 24 小时查询有效期（UNKNOWN）".to_owned()),
+        "cancelled" => Some(qianwen_output_error(output, "任务已取消")),
+        _ => None,
+    };
+    if normalized == "completed" && local_file.is_none() {
+        match remote_url.as_deref() {
+            Some(url) => match download(root, settings, existing, url).await {
+                Ok(file) => local_file = Some(file),
+                Err(e) => error = Some(e.message),
+            },
+            None => error = Some("任务已完成，但结果中没有 video_url".into()),
+        }
+    }
+    let stored_status = if normalized == "completed" && local_file.is_none() {
+        "download_failed"
+    } else if normalized == "unknown" {
+        "failed"
+    } else {
+        normalized
     };
     database(root)?
         .execute(
@@ -1211,9 +1663,13 @@ mod tests {
     fn fixture_settings(submit_url: &str) -> GenerationSettings {
         GenerationSettings {
             profile_id: "fixture".into(),
+            platform_type: "autodl".into(),
             submit_url: submit_url.into(),
             query_url: "https://example.test/result/{task_id}".into(),
             resolutions: vec!["768p横(1376*768)".into()],
+            model: String::new(),
+            audio: true,
+            watermark: false,
             authorization: String::new(),
         }
     }
@@ -1371,9 +1827,13 @@ mod tests {
         let submit_url = format!("http://{address}/submit");
         let settings = GenerationSettings {
             profile_id: "fixture".into(),
+            platform_type: "autodl".into(),
             submit_url: submit_url.clone(),
             query_url: format!("http://{address}/result/{{task_id}}"),
             resolutions: vec!["768p横(1376*768)".into()],
+            model: String::new(),
+            audio: true,
+            watermark: false,
             authorization: "Token fixture".into(),
         };
         let record = tauri::async_runtime::block_on(submit(
@@ -1388,6 +1848,7 @@ mod tests {
                 seed: Some(548628410878779),
                 image_refs: vec!["frame.png".into()],
                 audio_refs: vec!["voice.mp3".into()],
+                task_mode: None,
             },
         ))
         .unwrap();
@@ -1435,11 +1896,15 @@ mod tests {
         }
         let settings = GenerationSettings {
             profile_id: "fixture".into(),
+            platform_type: "autodl".into(),
             submit_url: format!(
                 "http://{address}/api/v1/comfyui/comfyui_workflow/minimax_h3_zm_u30"
             ),
             query_url: format!("http://{address}/result/{{task_id}}"),
             resolutions: vec!["768p横(1376*768)".into()],
+            model: String::new(),
+            audio: true,
+            watermark: false,
             authorization: String::new(),
         };
         tauri::async_runtime::block_on(submit(
@@ -1454,6 +1919,7 @@ mod tests {
                 seed: None,
                 image_refs: vec!["frame.png".into()],
                 audio_refs,
+                task_mode: None,
             },
         ))
         .unwrap();
@@ -1512,6 +1978,7 @@ mod tests {
                     seed: Some(803),
                     image_refs: vec!["frame.png".into(); 9],
                     audio_refs: vec!["voice.mp3".into(); audio_count],
+                    task_mode: None,
                 },
             ))
             .unwrap();
@@ -1556,5 +2023,297 @@ mod tests {
             );
         }
         assert!(api_media(&root, "episode.md", "../outside.mp3").is_err());
+    }
+
+    #[test]
+    fn submits_polls_downloads_qianwen_happywan_reference_mode() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut submit_stream, _) = listener.accept().unwrap();
+            let submitted = request(&mut submit_stream);
+            assert!(submitted
+                .starts_with("POST /api/v1/services/aigc/video-generation/video-synthesis "));
+            let lower = submitted.to_ascii_lowercase();
+            assert!(lower.contains("authorization: bearer sk-ws-synthetic"));
+            assert!(lower.contains("x-dashscope-async: enable"));
+            assert!(!lower.contains("x-dashscope-ossresourceresolve"));
+            let body: Value =
+                serde_json::from_str(submitted.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["model"], "happywan-prime");
+            assert_eq!(
+                body["input"]["prompt"],
+                "以 @图1 作为首帧，使用 @音频1 音色。"
+            );
+            let media = body["input"]["media"].as_array().unwrap();
+            assert_eq!(media.len(), 2);
+            assert_eq!(media[0]["type"], "reference_image");
+            assert!(media[0]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,"));
+            assert_eq!(media[1]["type"], "reference_audio");
+            assert!(media[1]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:audio/wav;base64,"));
+            assert_eq!(body["parameters"]["reference_task_type"], "reference");
+            assert_eq!(body["parameters"]["resolution"], "720P");
+            assert_eq!(body["parameters"]["ratio"], "16:9");
+            assert_eq!(body["parameters"]["duration"], 12);
+            assert_eq!(body["parameters"]["audio"], true);
+            assert_eq!(body["parameters"]["watermark"], false);
+            assert!(body["parameters"].get("seed").is_none());
+            respond(
+                &mut submit_stream,
+                "application/json",
+                br#"{"request_id":"req-1","output":{"task_id":"hw-task-1","task_status":"PENDING"}}"#,
+            );
+
+            let (mut poll_running, _) = listener.accept().unwrap();
+            let poll1 = request(&mut poll_running);
+            assert!(poll1.starts_with("GET /api/v1/tasks/hw-task-1 "));
+            assert!(poll1
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-ws-synthetic"));
+            respond(
+                &mut poll_running,
+                "application/json",
+                br#"{"request_id":"req-2","output":{"task_id":"hw-task-1","task_status":"RUNNING"}}"#,
+            );
+
+            let (mut poll_done, _) = listener.accept().unwrap();
+            assert!(request(&mut poll_done).starts_with("GET /api/v1/tasks/hw-task-1 "));
+            let body = format!(
+                "{{\"request_id\":\"req-3\",\"output\":{{\"task_id\":\"hw-task-1\",\"task_status\":\"SUCCEEDED\",\"video_url\":\"http://{address}/oss/video.mp4?Expires=123\"}}}}"
+            );
+            respond(&mut poll_done, "application/json", body.as_bytes());
+
+            let (mut video, _) = listener.accept().unwrap();
+            let download_req = request(&mut video);
+            assert!(download_req.starts_with("GET /oss/video.mp4?Expires=123 "));
+            assert!(
+                !download_req.to_ascii_lowercase().contains("authorization:"),
+                "OSS download must not carry Authorization header: {download_req}"
+            );
+            respond(&mut video, "video/mp4", b"happywan-video");
+        });
+
+        let project = tempfile::tempdir().unwrap();
+        let root = storage::canonical_directory(project.path()).unwrap();
+        storage::create_document(&root, "0001 示例.md", "# S0001 测试\n").unwrap();
+        fs::write(root.join("frame.png"), b"synthetic-image").unwrap();
+        fs::write(root.join("voice.wav"), b"synthetic-audio").unwrap();
+        let settings = GenerationSettings {
+            profile_id: "hw-profile".into(),
+            platform_type: "qianwen".into(),
+            submit_url: format!(
+                "http://{address}/api/v1/services/aigc/video-generation/video-synthesis"
+            ),
+            query_url: format!("http://{address}/api/v1/tasks/{{task_id}}"),
+            resolutions: vec!["720P横(16:9)".into(), "1080P竖(9:16)".into()],
+            model: "happywan-prime".into(),
+            audio: true,
+            watermark: false,
+            authorization: "sk-ws-synthetic".into(),
+        };
+        let record = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "以 @图1 作为首帧，使用 @音频1 音色。".into(),
+                duration: 12,
+                resolution: "720p横".into(),
+                seed: Some(999),
+                image_refs: vec!["frame.png".into()],
+                audio_refs: vec!["voice.wav".into()],
+                task_mode: Some("reference".into()),
+            },
+        ))
+        .unwrap();
+        assert_eq!(record.status, "pending");
+        assert_eq!(record.resolution, "720P横(16:9)");
+        assert_eq!(record.seed, None);
+
+        let running =
+            tauri::async_runtime::block_on(poll(&root, &settings, &record.task_id)).unwrap();
+        assert_eq!(running.status, "running");
+
+        let completed =
+            tauri::async_runtime::block_on(poll(&root, &settings, &record.task_id)).unwrap();
+        assert_eq!(completed.status, "completed");
+        let file = completed.local_file.unwrap();
+        assert_eq!(fs::read(root.join(&file)).unwrap(), b"happywan-video");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn qianwen_happywan_first_frame_oss_header_and_terminal_statuses() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // 1. first_frame with oss:// URL
+            let (mut s1, _) = listener.accept().unwrap();
+            let req1 = request(&mut s1);
+            assert!(req1
+                .to_ascii_lowercase()
+                .contains("x-dashscope-ossresourceresolve: enable"));
+            let body1: Value =
+                serde_json::from_str(req1.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body1["parameters"]["reference_task_type"], "auto");
+            assert_eq!(body1["parameters"]["duration"], -1);
+            assert_eq!(body1["input"]["media"][0]["type"], "first_frame");
+            assert_eq!(
+                body1["input"]["media"][0]["url"],
+                "oss://dashscope-instant/demo/frame.png"
+            );
+            respond(
+                &mut s1,
+                "application/json",
+                br#"{"request_id":"r1","output":{"task_id":"hw-ff","task_status":"PENDING"}}"#,
+            );
+
+            // 2. Poll FAILED (HTTP 200)
+            let (mut p1, _) = listener.accept().unwrap();
+            let _ = request(&mut p1);
+            respond(
+                &mut p1,
+                "application/json",
+                br#"{"request_id":"r2","output":{"task_id":"hw-ff","task_status":"FAILED","code":"InvalidParameter","message":"bad input"}}"#,
+            );
+
+            // 3. Text-only submit -> CANCELED -> UNKNOWN
+            let (mut s2, _) = listener.accept().unwrap();
+            let req2 = request(&mut s2);
+            let body2: Value =
+                serde_json::from_str(req2.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert!(body2["input"].get("media").is_none());
+            assert_eq!(body2["parameters"]["reference_task_type"], "auto");
+            respond(
+                &mut s2,
+                "application/json",
+                br#"{"request_id":"r3","output":{"task_id":"hw-t2v","task_status":"PENDING"}}"#,
+            );
+
+            let (mut p2, _) = listener.accept().unwrap();
+            let _ = request(&mut p2);
+            respond(
+                &mut p2,
+                "application/json",
+                br#"{"request_id":"r4","output":{"task_id":"hw-t2v","task_status":"CANCELED"}}"#,
+            );
+
+            let (mut p3, _) = listener.accept().unwrap();
+            let _ = request(&mut p3);
+            respond(
+                &mut p3,
+                "application/json",
+                br#"{"request_id":"r5","output":{"task_id":"hw-t2v","task_status":"UNKNOWN"}}"#,
+            );
+        });
+
+        let project = tempfile::tempdir().unwrap();
+        let root = storage::canonical_directory(project.path()).unwrap();
+        storage::create_document(&root, "0001 示例.md", "# S0001\n").unwrap();
+        fs::write(root.join("frame.png"), b"img").unwrap();
+        fs::write(root.join("voice.flac"), b"flac").unwrap();
+        let settings = GenerationSettings {
+            profile_id: "hw".into(),
+            platform_type: "qianwen".into(),
+            submit_url: format!("http://{address}/submit"),
+            query_url: format!("http://{address}/tasks/{{task_id}}"),
+            resolutions: vec!["720P自适应(adaptive)".into()],
+            model: "happywan".into(),
+            audio: true,
+            watermark: false,
+            authorization: "Bearer sk-sp-synthetic".into(),
+        };
+
+        // Reject flac audio and mixing first_frame with audio
+        assert!(tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "测试".into(),
+                duration: 5,
+                resolution: "720P".into(),
+                seed: None,
+                image_refs: vec!["frame.png".into()],
+                audio_refs: vec!["voice.flac".into()],
+                task_mode: None,
+            },
+        ))
+        .is_err());
+        assert!(tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "测试".into(),
+                duration: 5,
+                resolution: "720P".into(),
+                seed: None,
+                image_refs: vec!["frame.png".into()],
+                audio_refs: vec!["voice.wav".into()],
+                task_mode: Some("first_frame".into()),
+            },
+        ))
+        .is_err());
+
+        // first_frame with oss:// URL and duration -1
+        let ff = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "镜头缓推".into(),
+                duration: -1,
+                resolution: "720P".into(),
+                seed: None,
+                image_refs: vec!["oss://dashscope-instant/demo/frame.png".into()],
+                audio_refs: vec![],
+                task_mode: Some("first_frame".into()),
+            },
+        ))
+        .unwrap();
+        let failed = tauri::async_runtime::block_on(poll(&root, &settings, &ff.task_id)).unwrap();
+        assert_eq!(failed.status, "failed");
+        assert!(failed
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("InvalidParameter"));
+
+        // Text-only submit -> CANCELED -> UNKNOWN
+        let t2v = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            GenerationInput {
+                document: "0001 示例.md".into(),
+                shot_id: "S0001".into(),
+                prompt: "空镜夜景".into(),
+                duration: 6,
+                resolution: "720P自适应(adaptive)".into(),
+                seed: None,
+                image_refs: vec![],
+                audio_refs: vec![],
+                task_mode: None,
+            },
+        ))
+        .unwrap();
+        let canceled =
+            tauri::async_runtime::block_on(poll(&root, &settings, &t2v.task_id)).unwrap();
+        assert_eq!(canceled.status, "cancelled");
+        let unknown = tauri::async_runtime::block_on(poll(&root, &settings, &t2v.task_id)).unwrap();
+        assert_eq!(unknown.status, "failed");
+        assert!(unknown.error.as_deref().unwrap().contains("UNKNOWN"));
+
+        server.join().unwrap();
     }
 }

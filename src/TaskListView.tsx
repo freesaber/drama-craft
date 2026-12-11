@@ -18,9 +18,10 @@ function documentName(path: string) {
 
 function statusTone(status: string) {
   const key = status.toLowerCase();
-  if (["failed", "error", "download_failed"].includes(key)) return "is-failed";
+  if (["failed", "error", "download_failed", "unknown"].includes(key))
+    return "is-failed";
   if (["completed", "success", "succeeded"].includes(key)) return "is-done";
-  if (key === "cancelled") return "is-muted";
+  if (["cancelled", "canceled"].includes(key)) return "is-muted";
   return "";
 }
 

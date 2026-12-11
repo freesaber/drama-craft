@@ -7,7 +7,12 @@ import {
 } from "./batchGeneration";
 import { documentTemplate } from "./markdown";
 import { parseStoryboard } from "./storyboard";
-import { autodlApiProfile, AUTODL_RESOLUTION_PRESETS } from "./videoWorkflows";
+import {
+  AUTODL_RESOLUTION_PRESETS,
+  QIANWEN_PRESETS,
+  autodlApiProfile,
+  qianwenApiProfile,
+} from "./videoWorkflows";
 import { ui } from "./i18n";
 
 const active = {
@@ -292,5 +297,71 @@ describe("batch generation candidates", () => {
       settings,
     );
     expect(rows[0]).toMatchObject({ missing: [], hasVideo: false });
+  });
+
+  it("scopes batch candidates to Qianwen HappyWan platform with 2..45s/-1 duration and @图/@音频 checks", async () => {
+    const wanProfile = {
+      ...qianwenApiProfile("wan-active", QIANWEN_PRESETS[0]),
+      hasAuthorization: true,
+    };
+    const mixedSettings = {
+      profiles: [active, wanProfile],
+      activeProfileId: active.id,
+      activeProfileIds: { autodl: active.id, qianwen: wanProfile.id },
+      defaultResolution: "720P横(16:9)",
+    };
+    const board = fixture();
+    const first = board.cards[0];
+    first.fields.duration.value = "24";
+    first.fields.resolution.value = "720p横";
+    first.fields.videoPrompt.value = "以 @图1 作为首帧，使用 @音频1 音色。";
+    first.videoInputs = [
+      {
+        param: "reference_image",
+        tag: "@图1",
+        reference: "frame.png",
+        kind: "image",
+      },
+      {
+        param: "reference_audio",
+        tag: "@音频1",
+        reference: "voice.wav",
+        kind: "audio",
+      },
+    ];
+    const invalid = {
+      ...first,
+      id: "S0002",
+      fields: {
+        ...first.fields,
+        duration: { value: "1" },
+        videoPrompt: { value: "引用了不存在的 @图2。" },
+      },
+    };
+    board.cards = [first, invalid];
+    vi.spyOn(api, "generationVideoSources").mockResolvedValue([]);
+    vi.spyOn(api, "media").mockImplementation(
+      async (_handle, _document, ref) =>
+        ({ exists: ref === "frame.png" || ref === "voice.wav" }) as Awaited<
+          ReturnType<typeof api.media>
+        >,
+    );
+    const rows = await batchGenerationCandidates(
+      "fixture",
+      "0001 测试.md",
+      board,
+      mixedSettings,
+      "qianwen",
+    );
+    expect(rows[0]).toMatchObject({
+      missing: [],
+      apiName: wanProfile.name,
+      duration: 24,
+      seed: null,
+      taskMode: "reference",
+    });
+    expect(batchItemResolution(rows[0], "720P横")).toBe("720P横(16:9)");
+    expect(rows[1].missing).toContain(ui.batch.invalidWanDuration);
+    expect(rows[1].missing).toContain(`${ui.batch.missingPromptReference} @图2`);
   });
 });

@@ -29,10 +29,18 @@ import type {
   Recent,
   Snapshot,
   SourcePatch,
+  SupportedVideoModel,
 } from "./types";
 import {
+  PROJECT_VIDEO_MODELS,
+  activeProfileIdForPlatform,
   migrateGenerationSettings,
+  normalizeProjectVideoModel,
   optionsFromProfile,
+  platformForProjectModel,
+  profilesForPlatform,
+  projectModelBadge,
+  projectModelLabel,
 } from "./videoWorkflows";
 
 const projectListIcons = {
@@ -114,6 +122,7 @@ export default function App() {
     null,
   );
   const [name, setName] = useState("");
+  const [videoModel, setVideoModel] = useState<SupportedVideoModel>("h3");
   const [parent, setParent] = useState("");
   const [characterDirectory, setCharacterDirectory] = useState("");
   const [voiceDirectory, setVoiceDirectory] = useState("");
@@ -144,12 +153,24 @@ export default function App() {
     const timer = window.setTimeout(() => setNotice(""), 2800);
     return () => window.clearTimeout(timer);
   }, [notice]);
+  const projectModel = normalizeProjectVideoModel(
+    project?.metadata.videoModel,
+  );
+  const projectPlatform = platformForProjectModel(projectModel);
+  const projectVideoProfiles = useMemo(
+    () => profilesForPlatform(generationSettings, projectPlatform),
+    [generationSettings, projectPlatform],
+  );
+  const projectActiveVideoProfileId = useMemo(
+    () => activeProfileIdForPlatform(generationSettings, projectPlatform),
+    [generationSettings, projectPlatform],
+  );
   const activeVideoOptions = useMemo(() => {
-    const profile = generationSettings.profiles.find(
-      (item) => item.id === generationSettings.activeProfileId,
+    const profile = projectVideoProfiles.find(
+      (item) => item.id === projectActiveVideoProfileId,
     );
-    return optionsFromProfile(profile);
-  }, [generationSettings]);
+    return optionsFromProfile(profile, projectPlatform);
+  }, [projectVideoProfiles, projectActiveVideoProfileId, projectPlatform]);
   const filteredProjects = useMemo(
     () => filterAndSortProjects(recent, projectSearch),
     [recent, projectSearch],
@@ -283,6 +304,7 @@ export default function App() {
           defaultVoiceDirectory || (await api.defaultVoiceDirectory());
         setDefaultVoiceDirectory(voices);
         setPendingProject(selected);
+        setVideoModel("h3");
         setCharacterDirectory("");
         setVoiceDirectory(voices);
         setCandidates(null);
@@ -468,6 +490,7 @@ export default function App() {
           name.trim(),
           characterDirectory.trim() || undefined,
           voiceDirectory.trim(),
+          videoModel,
         );
         await api.close(created.handle);
         await loadPreferences();
@@ -480,6 +503,7 @@ export default function App() {
             pendingProject,
             characterDirectory.trim() || undefined,
             voiceDirectory.trim(),
+            videoModel,
           ),
         );
         setPendingProject("");
@@ -828,6 +852,12 @@ export default function App() {
               <span>{ui.workbench}</span>
               <b>/</b>
               <strong>{project.metadata.name}</strong>
+              <span
+                className={`project-model-badge model-${projectModel}`}
+                title={projectModelLabel(projectModel)}
+              >
+                {projectModelLabel(projectModel)}
+              </span>
             </>
           ) : (
             <span>{ui.workbench}</span>
@@ -892,6 +922,7 @@ export default function App() {
                       defaultVoiceDirectory ||
                       (await api.defaultVoiceDirectory());
                     setName("");
+                    setVideoModel("h3");
                     setParent(directories?.parent ?? "");
                     setCharacterDirectory(
                       directories?.characterDirectory ?? "",
@@ -935,6 +966,12 @@ export default function App() {
                               <ProjectListIcon name="project" />
                             </span>
                             <strong>{item.name}</strong>
+                            <span
+                              className={`project-model-badge model-${normalizeProjectVideoModel(item.videoModel)}`}
+                              title={projectModelLabel(item.videoModel)}
+                            >
+                              {projectModelBadge(item.videoModel)}
+                            </span>
                           </button>
                         </td>
                         <td className="project-directory" title={displayPath}>
@@ -1353,10 +1390,8 @@ export default function App() {
                     source={showSource}
                     active={activeShot}
                     select={setActiveShot}
-                    defaultVideoApiProfileId={
-                      generationSettings.activeProfileId
-                    }
-                    videoApiProfiles={generationSettings.profiles}
+                    defaultVideoApiProfileId={projectActiveVideoProfileId}
+                    videoApiProfiles={projectVideoProfiles}
                     videoWorkflow={activeVideoOptions}
                     configureGeneration={configureGeneration}
                     useVideo={useGeneratedVideo}
@@ -1423,6 +1458,7 @@ export default function App() {
       )}
       {apiDialog === "video" && (
         <VideoApiDialog
+          projectModel={projectModel}
           busy={busy}
           onClose={() => setApiDialog(null)}
           onSaved={(settings) => {
@@ -1550,6 +1586,45 @@ export default function App() {
                       disabled={busy}
                     />
                   </label>
+                )}
+                {(modal === "project" || modal === "libraries") && (
+                  <fieldset className="model-selector" disabled={busy}>
+                    <legend>{ui.videoModel}</legend>
+                    <div className="model-selector-grid">
+                      {PROJECT_VIDEO_MODELS.map((option) => {
+                        const checked =
+                          option.supported && videoModel === option.id;
+                        return (
+                          <label
+                            key={option.id}
+                            className={`model-option${checked ? " is-selected" : ""}${option.supported ? "" : " is-disabled"}`}
+                          >
+                            <input
+                              type="radio"
+                              name="project-video-model"
+                              value={option.id}
+                              checked={checked}
+                              disabled={busy || !option.supported}
+                              onChange={() => {
+                                if (option.supported) {
+                                  setVideoModel(
+                                    option.id as SupportedVideoModel,
+                                  );
+                                }
+                              }}
+                            />
+                            <div>
+                              <strong>{option.label}</strong>
+                              <small>{option.description}</small>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <small className="model-selector-hint">
+                      {ui.videoModelHint}
+                    </small>
+                  </fieldset>
                 )}
                 {modal && (
                   <>

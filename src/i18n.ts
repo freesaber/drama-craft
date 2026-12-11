@@ -108,6 +108,11 @@ export const ui = {
   cancel: "取消",
   confirm: "确认",
   newTitle: "开始一个新故事",
+  videoModel: "视频模型类型",
+  videoModelHint:
+    "创建项目后将固定项目所用的视频模型与接口类型，不可更改；项目说明（AGENTS.md）会按所选模型生成。",
+  videoModelLockedHint: (label: string) =>
+    `当前项目已固定使用 ${label} 接口，创建后不可切换为其他平台；此处仅管理当前平台配置。`,
   createFolder: "在父目录下创建同名项目文件夹，不覆盖已有目录。",
   rememberProjectDirectories:
     "创建成功后记住本次目录选择，下次新建时自动填入。",
@@ -174,23 +179,47 @@ export const ui = {
     profileName: "配置名称",
     addPreset: "从 AutoDL 模型添加",
     choosePreset: "选择模型，添加预设配置",
+    addQianwenPreset: "从千问 HappyWan 预设添加",
+    chooseQianwenPreset: "选择计费方式与模型，填入官方预设",
     noProfiles: "尚未添加 API 配置。",
     platformType: "类型",
+    model: "模型名称",
+    modelPlaceholder: "happywan 或 happywan-prime",
+    modelHint:
+      "按量付费支持 happywan（标准版）与 happywan-prime（优速版）；Token Plan 套餐建议使用 happywan。",
     savedAuthorization: "Token 已保存；点击显示查看",
     authorizationPlaceholder: "在这里填写 API Token",
+    qianwenAuthorization: "千问 API Key",
+    qianwenAuthorizationPlaceholder: "sk-ws-... 或 sk-sp-...（无需手写 Bearer）",
+    qianwenAuthorizationHint:
+      "填写千问 AI 平台 API Key（按量付费 sk-ws-...，Token Plan 套餐 sk-sp-...）；系统会自动补全 Bearer 请求头，业务空间随 API Key 自动绑定。仅保存在本机。",
     showToken: "显示",
     hideToken: "隐藏",
     tokenSaved: "✓ 当前配置已有 Token",
     submitUrl: "提交任务的接口",
     submitUrlPlaceholder: "https://…/comfyui_workflow/…",
     submitUrlHint: "填写服务商文档中的完整提交 URL；模型预设会自动填入。",
+    qianwenSubmitUrlPlaceholder:
+      "https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis",
+    qianwenSubmitHint:
+      "按量付费使用 maas.qianwenaiapi.com，Token Plan 套餐使用 token-plan.maas.qianwenaiapi.com；须与 API Key 类型匹配。",
     queryUrl: "查询任务的接口",
     queryUrlPlaceholder: "https://…/comfyui_workflow/result/{task_id}",
     queryUrlHint: "填写完整查询 URL；用 {task_id} 表示任务 ID 占位符。",
+    qianwenQueryUrlPlaceholder:
+      "https://maas.qianwenaiapi.com/api/v1/tasks/{task_id}",
+    qianwenQueryHint:
+      "填写完整查询 URL，使用 {task_id} 占位；按量付费与套餐域名须与提交地址一致。",
     resolutions: "分辨率",
     resolutionsPlaceholder: '["480p横(864*480)","768p横(1376*768)"]',
+    qianwenResolutionsPlaceholder:
+      '["480P横(16:9)","720P横(16:9)","1080P横(16:9)","720P竖(9:16)"]',
     resolutionsHint:
       "JSON 字符串数组，供分镜下拉使用；提交时原样发送，不会自动补全像素后缀。",
+    qianwenResolutionsHint:
+      "JSON 字符串数组，支持 480P / 720P / 1080P 及 adaptive / 21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16。",
+    qianwenAudio: "生成音轨（audio）",
+    qianwenWatermark: "添加水印（watermark）",
     defaultSeed: "种子",
     defaultSeedPlaceholder: "可选；留空则生成时不预填",
     defaultSeedHint: "打开生成面板时预填的随机种子，可再改。",
@@ -200,8 +229,17 @@ export const ui = {
     settingsSaved: "视频 API 配置已保存",
     seed: "随机种子",
     randomSeed: "留空则随机",
+    autoDuration: "智能时长（-1）",
+    durationLabel: (duration: number) =>
+      duration === -1 ? "智能时长" : `${duration} 秒`,
     invalidDuration: "视频时长须为 1—15 秒的整数",
+    invalidWanDuration: "千问 HappyWan 视频时长须为 -1（智能时长）或 2—45 秒整数",
     invalidSeed: "随机种子须为安全整数",
+    wanTaskMode: "生成模式",
+    wanModeFirstFrame: "首帧生视频（first_frame）",
+    wanModeReference: "参考生视频（reference）",
+    wanFirstFrameHint:
+      "首帧模式仅支持 1 张首帧图且不能混用其他参考图或音频；多图或带音色参考时自动使用参考模式。",
     referenceImages: "参考图片",
     referenceAudios: "参考音频",
     reviewTitle: "确认本次视频生成",
@@ -214,6 +252,10 @@ export const ui = {
       "勾选本次提交的素材；首帧必须提交。取消素材后，后续 Picture / Audio 标签会连续重排，右侧仅影响本次请求，不改写 Markdown。",
     regenerationReviewHint:
       "素材按当前分镜完整列出，勾选状态来自这条提交历史；首帧必须提交。调整勾选后，Picture / Audio 标签会连续重排，右侧仅影响本次请求。",
+    wanReviewHint:
+      "勾选本次提交的参考素材；取消素材后，后续 @图 / @音频 标签会连续重排，右侧仅影响本次请求，不改写 Markdown。",
+    wanRegenerationReviewHint:
+      "素材按当前分镜完整列出，勾选状态来自这条提交历史；调整勾选后，@图 / @音频 标签会连续重排，右侧仅影响本次请求。",
     copyPrompt: "复制",
     promptCopied: "已复制",
     firstFrameLocked: "Picture 1 · 首帧必须提交",
@@ -223,6 +265,10 @@ export const ui = {
         : `Picture ${before} → Picture ${after}`,
     renumberedAudio: (before: number, after: number) =>
       before === after ? `Audio ${after}` : `Audio ${before} → Audio ${after}`,
+    wanRenumberedPicture: (before: number, after: number) =>
+      before === after ? `@图${after}` : `@图${before} → @图${after}`,
+    wanRenumberedAudio: (before: number, after: number) =>
+      before === after ? `@音频${after}` : `@音频${before} → @音频${after}`,
     notSubmitted: "本次不提交",
     cancelledReference: (tag: string) =>
       `${tag} 已取消，但提示词正文仍引用它；请删除或改写右侧标记后再提交。`,
@@ -290,6 +336,8 @@ export const ui = {
         failed: "失败",
         error: "失败",
         cancelled: "已取消",
+        canceled: "已取消",
+        unknown: "状态未知",
         download_failed: "下载失败",
       })[status.toLowerCase()] ?? status,
   },
@@ -365,6 +413,7 @@ export const ui = {
     missingPrompt: "缺少视频提示词",
     missingImages: "缺少参考图",
     invalidDuration: "时长须为 1—15 秒整数",
+    invalidWanDuration: "时长须为 -1（智能时长）或 2—45 秒整数",
     missingPromptReference: "提示词引用缺失",
     selectCurrentVideo: "请先将一个历史视频设为当前版本",
     unknownVideoApi: "无法确定当前视频的提交 API",

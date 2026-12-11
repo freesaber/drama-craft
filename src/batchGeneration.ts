@@ -1,19 +1,24 @@
 import { api } from "./api";
 import {
   generationPromptIssues,
+  inferWanTaskMode,
+  isValidDurationForPlatform,
   shotAudioInputs,
   shotImageInputs,
 } from "./generationInputs";
 import { ui } from "./i18n";
 import type {
+  ApiPlatformType,
   BatchJobItemInput,
   GenerationSettings,
   Storyboard,
 } from "./types";
 import {
+  activeProfileIdForPlatform,
   alignResolutionOption,
   optionsFromProfile,
   profileForVideoBinding,
+  profilesForPlatform,
   resolutionLabelKey,
   videoApiName,
 } from "./videoWorkflows";
@@ -54,10 +59,17 @@ export async function batchGenerationCandidates(
   document: string,
   board: Storyboard,
   settings: GenerationSettings,
+  projectPlatform?: ApiPlatformType,
 ): Promise<BatchGenerationCandidate[]> {
-  const active = settings.profiles.find(
-    (profile) => profile.id === settings.activeProfileId,
-  );
+  const platform: ApiPlatformType =
+    projectPlatform ??
+    (settings.profiles.find((p) => p.id === settings.activeProfileId)?.type ||
+      "autodl");
+  const scopedProfiles = profilesForPlatform(settings, platform);
+  const activeId = projectPlatform
+    ? activeProfileIdForPlatform(settings, platform)
+    : settings.activeProfileId;
+  const active = scopedProfiles.find((profile) => profile.id === activeId);
   const media = async (reference: string) => {
     if (!reference) return null;
     try {
@@ -95,7 +107,7 @@ export async function batchGenerationCandidates(
         : (active?.submitUrl ?? "");
       let profile = active;
       if (hasVideo) {
-        profile = profileForVideoBinding(settings.profiles, binding);
+        profile = profileForVideoBinding(scopedProfiles, binding);
         if (!current) missing.push(ui.batch.selectCurrentVideo);
         else if (
           !submitUrl ||
@@ -104,23 +116,32 @@ export async function batchGenerationCandidates(
           missing.push(ui.batch.unknownVideoApi);
         } else if (!profile) missing.push(ui.batch.restoreVideoApi);
       } else if (!submitUrl) missing.push(ui.batch.configureVideoApi);
-      const workflow = optionsFromProfile(profile);
+      const workflow = optionsFromProfile(profile, platform);
       if (profile && !workflow.resolutions.length)
         missing.push(ui.batch.configureVideoResolution);
       const imageRefs = shotImageInputs(
         card,
         board.episode,
         workflow.maxImages,
+        workflow.platformType,
       ).map((item) => item.reference);
-      const audioRefs = shotAudioInputs(card, board.episode).map(
-        (item) => item.reference,
-      );
+      const audioRefs = shotAudioInputs(
+        card,
+        board.episode,
+        workflow.maxAudios,
+        workflow.platformType,
+      ).map((item) => item.reference);
       const prompt = card.fields.videoPrompt.value.trim();
       if (!prompt) missing.push(ui.batch.missingPrompt);
-      if (!imageRefs.length) missing.push(ui.batch.missingImages);
+      if (workflow.platformType !== "qianwen" && !imageRefs.length)
+        missing.push(ui.batch.missingImages);
       const duration = Number(card.fields.duration.value || "5");
-      if (!Number.isInteger(duration) || duration < 1 || duration > 15)
-        missing.push(ui.batch.invalidDuration);
+      if (!isValidDurationForPlatform(duration, workflow.platformType))
+        missing.push(
+          workflow.platformType === "qianwen"
+            ? ui.batch.invalidWanDuration
+            : ui.batch.invalidDuration,
+        );
       for (const reference of [...imageRefs, ...audioRefs]) {
         if (!(await media(reference))) missing.push(reference);
       }
@@ -128,6 +149,7 @@ export async function batchGenerationCandidates(
         prompt,
         imageRefs.length,
         audioRefs.length,
+        workflow.platformType,
       )) {
         missing.push(`${ui.batch.missingPromptReference} ${issue.tag}`);
       }
@@ -136,9 +158,16 @@ export async function batchGenerationCandidates(
         shotTitle: card.title,
         prompt,
         duration,
-        seed: workflow.defaultSeed ? Number(workflow.defaultSeed) : null,
+        seed:
+          workflow.supportsSeed && workflow.defaultSeed
+            ? Number(workflow.defaultSeed)
+            : null,
         imageRefs,
         audioRefs,
+        taskMode:
+          workflow.platformType === "qianwen"
+            ? inferWanTaskMode(card, imageRefs.length, audioRefs.length)
+            : undefined,
         missing: [...new Set(missing)],
         hasVideo,
         sourceTaskId: source?.taskId,

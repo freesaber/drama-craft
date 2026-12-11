@@ -8,6 +8,7 @@ import {
 } from "./batchGeneration";
 import { ui } from "./i18n";
 import type { GenerationSettings, Project, Storyboard } from "./types";
+import { platformForProjectModel } from "./videoWorkflows";
 
 type Candidate = BatchGenerationCandidate;
 
@@ -49,6 +50,7 @@ export default function BatchGenerateDialog({
           document,
           board,
           generationSettings,
+          platformForProjectModel(project.metadata.videoModel),
         );
         if (!alive) return;
         setCandidates(next);
@@ -68,7 +70,13 @@ export default function BatchGenerateDialog({
     return () => {
       alive = false;
     };
-  }, [board, document, project.handle, generationSettings]);
+  }, [
+    board,
+    document,
+    project.handle,
+    project.metadata.videoModel,
+    generationSettings,
+  ]);
 
   const delayOptions = useMemo(
     () => Array.from({ length: 13 }, (_, hour) => hour),
@@ -141,6 +149,7 @@ export default function BatchGenerateDialog({
             imageRefs,
             audioRefs,
             sourceTaskId,
+            taskMode,
             previousResolution,
             resolutions,
           }) => ({
@@ -156,6 +165,7 @@ export default function BatchGenerateDialog({
             imageRefs,
             audioRefs,
             sourceTaskId,
+            taskMode,
           }),
         ),
       });
@@ -244,7 +254,9 @@ export default function BatchGenerateDialog({
                       >
                         {item.shotTitle || "—"}
                       </td>
-                      <td className="batch-shot-duration">{item.duration}s</td>
+                      <td className="batch-shot-duration">
+                        {item.duration === -1 ? "智能" : `${item.duration}s`}
+                      </td>
                       <td
                         className="batch-shot-resolution"
                         title={item.previousResolution}

@@ -124,7 +124,8 @@ export default function VideoPlayerModal({
             <div className="video-player-prompt-heading">
               <strong>{ui.generation.submittedPrompt}</strong>
               <small>
-                {generation.duration} 秒 · {generation.resolution}
+                {ui.generation.durationLabel(generation.duration)} ·{" "}
+                {generation.resolution}
                 {generation.seed === null ? "" : ` · Seed ${generation.seed}`}
               </small>
             </div>
