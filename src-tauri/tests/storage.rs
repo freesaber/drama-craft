@@ -235,6 +235,12 @@ fn rejects_traversal_reserved_names_and_overwrites() {
     assert!(agents.contains("`overall_soundscape:` 严禁再次描述人声或对白"));
     assert!(agents.contains("单镜 `[Shot 1]` 内不写自定义 `0—3秒：` / `3—6.3秒：` 中文秒数前缀"));
     assert!(agents.contains("摘要与声景纯净"));
+    assert!(agents.contains("16:9横向影视角色概念设定表"));
+    assert!(agents.contains("五视角全身转面图"));
+    assert!(agents.contains("纯无字设定图"));
+    assert!(agents.contains("无任何场景背景或环境剧照框"));
+    assert!(!agents.contains("三视图"));
+    assert!(!agents.contains("三栏布局排版"));
 }
 
 #[test]
@@ -647,6 +653,18 @@ fn creates_wan_and_seedance_projects_and_locks_project_model() {
     assert!(sd_agents.contains("| 素材ID | 名称 | 类型 | 文件 |"));
     assert!(sd_agents.contains("镜号 | 角色ID | 角色名称 | 台词"));
     assert!(!sd_agents.contains("AutoDL"));
+    assert!(sd_agents.contains("16:9横向影视角色概念设定表"));
+    assert!(sd_agents.contains("五视角全身转面图"));
+    assert!(sd_agents.contains("纯无字设定图"));
+    assert!(sd_agents.contains("无任何场景背景或环境剧照框"));
+    assert!(!sd_agents.contains("三视图"));
+    assert!(!sd_agents.contains("三栏布局排版"));
+    assert!(!sd_agents.contains("H3"));
+    assert!(!sd_agents.contains("MiniMax"));
+    assert!(!sd_agents.contains("Wan"));
+    assert!(!sd_agents.contains("subject_definitions:"));
+    assert!(!sd_agents.contains("<Picture"));
+    assert!(!sd_agents.contains("<Subject"));
     assert!(configure_project_with_model(&seedance, None, &voices, Some("wan")).is_err());
 
     // Create a Wan (Qianwen HappyWan) project.
@@ -666,6 +684,18 @@ fn creates_wan_and_seedance_projects_and_locks_project_model() {
     assert!(agents.contains("2—45 秒"));
     assert!(agents.contains("「"));
     assert!(agents.contains("秦墨"));
+    assert!(agents.contains("16:9横向影视角色概念设定表"));
+    assert!(agents.contains("五视角全身转面图"));
+    assert!(agents.contains("纯无字设定图"));
+    assert!(agents.contains("无任何场景背景或环境剧照框"));
+    assert!(!agents.contains("三视图"));
+    assert!(!agents.contains("三栏布局排版"));
+    assert!(!agents.contains("H3"));
+    assert!(!agents.contains("MiniMax"));
+    assert!(!agents.contains("Seedance"));
+    assert!(!agents.contains("subject_definitions:"));
+    assert!(!agents.contains("<Picture"));
+    assert!(!agents.contains("<Subject"));
 
     let dialogue = fs::read_to_string(wan.join("全剧人物与对白.md")).unwrap();
     assert!(dialogue.contains("2—45 秒"));
