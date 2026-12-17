@@ -128,7 +128,7 @@ export default function ManualGenerateModal({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!selectedRoute) {
-      setError("请先在「视频 API 与策略」中配置平台账号和模型路由");
+      setError("请先在「模型设置」中添加平台账号和视频模型");
       return;
     }
     if (!prompt.trim()) {
@@ -176,15 +176,15 @@ export default function ManualGenerateModal({
           <h2 id={titleId}>
             手动生成 · {shot.id} {shot.title}
           </h2>
-          <span className="pill">直接提交 · 写入共享 SQLite</span>
+          <span className="pill">单镜生成</span>
         </header>
         <p className="muted">
-          客户端手动触发会跳过 Codex 审批门与重试上限，并记录到当前项目的 SQLite 历史中。
+          手动提交仅影响本次生成，不受自动确认节点与重试次数限制，结果会保存在该镜历史版本中。
         </p>
 
         {!routes.length ? (
           <div className="api-empty-callout">
-            <p className="muted">尚未配置任何视频模型路由。</p>
+            <p className="muted">尚未添加视频模型。</p>
             <button
               type="button"
               className="primary-button"
@@ -193,14 +193,14 @@ export default function ManualGenerateModal({
                 onOpenSettings();
               }}
             >
-              前往配置 API 与路由
+              前往模型设置
             </button>
           </div>
         ) : (
           <form className="manual-gen-form" onSubmit={(e) => void handleSubmit(e)}>
             <div className="policy-grid">
               <label>
-                模型路由
+                选择模型
                 <select
                   value={routeId}
                   disabled={submitting}
@@ -209,7 +209,7 @@ export default function ManualGenerateModal({
                   {routes.map((route) => (
                     <option key={route.id} value={route.id}>
                       {routeDisplayName(route, providerForRoute(settings, route))}
-                      {route.hasAuthorization ? "" : "（未填密钥）"}
+                      {route.hasAuthorization ? "" : "（未配置密钥）"}
                     </option>
                   ))}
                 </select>
@@ -234,20 +234,20 @@ export default function ManualGenerateModal({
               </label>
 
               <label>
-                记录档位
+                画质档位
                 <select
                   value={tier}
                   disabled={submitting}
                   onChange={(e) => setTier(e.target.value as GenerationTier)}
                 >
-                  <option value="manual">manual（人工兜底）</option>
-                  <option value="draft">draft（低清草稿）</option>
-                  <option value="final">final（高清终稿）</option>
+                  <option value="manual">手动</option>
+                  <option value="draft">低清预览</option>
+                  <option value="final">高清成片</option>
                 </select>
               </label>
 
               <label>
-                时长（秒，千问支持 -1 智能）
+                时长（秒，千问支持 -1 自动）
                 <input
                   type="number"
                   min={selectedRoute?.type === "qianwen" ? -1 : 1}
@@ -260,21 +260,21 @@ export default function ManualGenerateModal({
 
               {selectedRoute?.type !== "autodl" && (
                 <label>
-                  参考模式
+                  生成模式
                   <select
                     value={taskMode}
                     disabled={submitting}
                     onChange={(e) => setTaskMode(e.target.value as WanTaskMode)}
                   >
-                    <option value="reference">reference（全模态参考）</option>
-                    <option value="first_frame">first_frame（首尾帧）</option>
+                    <option value="reference">全能参考</option>
+                    <option value="first_frame">首尾帧</option>
                   </select>
                 </label>
               )}
 
               {selectedRoute?.type === "autodl" && (
                 <label>
-                  Seed（可选）
+                  随机种子（可选）
                   <input
                     value={seed}
                     disabled={submitting}
@@ -386,7 +386,7 @@ export default function ManualGenerateModal({
             </div>
 
             <label>
-              视频提示词（仅用于本次提交，不改写 manifest）
+              视频提示词（仅用于本次生成，不修改原分镜）
               <textarea
                 rows={7}
                 value={prompt}

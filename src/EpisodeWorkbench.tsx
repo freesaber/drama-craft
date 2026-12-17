@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage } from "./api";
+import { ui } from "./i18n";
 import ManualGenerateModal from "./ManualGenerateModal";
 import Preview, { Asset } from "./Preview";
 import VideoPlayerModal from "./VideoPlayerModal";
@@ -16,12 +17,6 @@ import type {
 import { DEFAULT_GENERATION_POLICY } from "./videoWorkflows";
 
 const FOLDERS = ["素材", "制作", "验收", "配音", "音轨", "字幕"] as const;
-
-function reviewLabel(status: string) {
-  if (status === "approved") return "已通过";
-  if (status === "rejected") return "需修改";
-  return "待审";
-}
 
 function isTerminal(status: string) {
   return [
@@ -171,11 +166,11 @@ export default function EpisodeWorkbench({
       onNotify(
         gate === "script"
           ? approved
-            ? "已批准 Gate 1（剧本确认），Codex 可开始低清试跑"
-            : "已撤回 Gate 1（剧本确认）"
+            ? "已确认剧本，可开始生成低清视频"
+            : "已取消剧本确认"
           : approved
-            ? "已批准 Gate 2（升高清确认），Codex 可提交高清任务"
-            : "已撤回 Gate 2（升高清确认）",
+            ? "已确认生成高清，可开始高清生成"
+            : "已取消高清确认",
       );
     } catch (e) {
       onError(errorMessage(e));
@@ -201,7 +196,11 @@ export default function EpisodeWorkbench({
     const patch: Record<string, unknown> = { selectedVideo: record.localFile };
     if (tier === "draft") patch.selectedDraft = record.localFile;
     if (tier === "final") patch.selectedFinal = record.localFile;
-    await updateShot(shot.id, patch, `已将 ${record.localFile} 设为 ${shot.id} 当前视频`);
+    await updateShot(
+      shot.id,
+      patch,
+      `已将 ${record.localFile.replace(/.*[/\\]/, "")} 设为 ${shot.id} 当前视频`,
+    );
   };
 
   const makeContactSheet = async (shot: ShotManifest, videoRef: string) => {
@@ -218,7 +217,7 @@ export default function EpisodeWorkbench({
         contactSheet: sheet,
       });
       await onReload();
-      onNotify(`已生成联系表：${sheet}`);
+      onNotify("已生成抽帧预览");
     } catch (e) {
       onError(errorMessage(e));
     } finally {
@@ -263,7 +262,7 @@ export default function EpisodeWorkbench({
       );
       setScriptEditing(false);
       await onReload();
-      onNotify("剧本.md 已保存");
+      onNotify("剧本已保存");
     } catch (e) {
       onError(errorMessage(e));
     }
@@ -318,7 +317,7 @@ export default function EpisodeWorkbench({
           ? `第 ${manifest.episodeId} 集（${detail.dirName}）已批准 Gate 1。请按 AGENTS.md 阶段 4，使用 drama-craft-cli 跑低清（--tier draft），用 video wait --episode ${manifest.episodeId} --auto-frames 等待并生成联系表，逐镜复核（优先处理我在 reviewNote 中标注的镜头），必要时改提示词或切兜底路由（严格遵守重试上限）。完成后停在 Gate 2 汇报结果等我批准升高清。`
           : `第 ${manifest.episodeId} 集（${detail.dirName}）已批准 Gate 2。请按 AGENTS.md 阶段 5，对通过的镜头提交高清（--tier final），等待完成并复核后，按需裁切并执行 drama-craft-cli video merge --episode ${manifest.episodeId} 生成成片。`;
     void navigator.clipboard.writeText(text).then(
-      () => onNotify("已复制 Codex 指令到剪贴板"),
+      () => onNotify("已复制指令，可粘贴到 AI 助手执行"),
       (e) => onError(errorMessage(e)),
     );
   };
@@ -337,7 +336,9 @@ export default function EpisodeWorkbench({
             <h2>
               第 {manifest.episodeId} 集 · {manifest.title}
             </h2>
-            <span className={`pill status-${manifest.status}`}>{manifest.status}</span>
+            <span className={`pill status-${manifest.status}`}>
+              {ui.labels.episodeStatus(manifest.status)}
+            </span>
             {activeRecordsCount > 0 && (
               <span className="pill status-running">
                 生成中 {activeRecordsCount}
@@ -345,19 +346,19 @@ export default function EpisodeWorkbench({
             )}
           </div>
           <p className="muted">
-            目录：<code>episodes/{detail.dirName}</code> · 分镜 {manifest.shots.length}（通过 {approvedCount} / 有视频 {mergeableCount}）· 已用任务 {detail.totalJobs} / {policy.maxEpisodeJobs}
+            分镜 {manifest.shots.length}（已通过 {approvedCount} / 已选视频 {mergeableCount}）· 本集已生成 {detail.totalJobs} / {policy.maxEpisodeJobs} 次
           </p>
         </div>
 
         <div className="inline-actions">
           <button type="button" onClick={() => copyCodexPrompt("script")}>
-            复制指令：写分镜
+            复制：写分镜
           </button>
           <button type="button" onClick={() => copyCodexPrompt("draft")}>
-            复制指令：跑低清
+            复制：生成低清
           </button>
           <button type="button" onClick={() => copyCodexPrompt("final")}>
-            复制指令：升高清合片
+            复制：高清合片
           </button>
           <button type="button" onClick={() => void api.openDirectory(epFullDir)}>
             打开目录
@@ -368,13 +369,13 @@ export default function EpisodeWorkbench({
       <div className="gate-bar">
         <div className={`gate-card${manifest.approvals.script.approved ? " is-approved" : ""}`}>
           <div>
-            <strong>Gate 1 · 剧本确认</strong>
+            <strong>剧本确认</strong>
             <div className="muted">
               {manifest.approvals.script.approved
-                ? `已批准（${manifest.approvals.script.updatedAt ? new Date(manifest.approvals.script.updatedAt).toLocaleString("zh-CN") : ""}）`
+                ? `已确认（${manifest.approvals.script.updatedAt ? new Date(manifest.approvals.script.updatedAt).toLocaleString("zh-CN") : ""}）`
                 : policy.requireScriptApproval
-                  ? "未批准 · CLI 暂禁止提交视频生成"
-                  : "未批准（策略已关闭强制拦截）"}
+                  ? "待确认 · 确认后才会开始自动生成视频"
+                  : "待确认（当前未开启生成前确认）"}
             </div>
           </div>
           <button
@@ -382,19 +383,19 @@ export default function EpisodeWorkbench({
             className={manifest.approvals.script.approved ? "" : "primary-button"}
             onClick={() => void toggleGate("script", !manifest.approvals.script.approved)}
           >
-            {manifest.approvals.script.approved ? "撤回批准" : "批准剧本"}
+            {manifest.approvals.script.approved ? "取消确认" : "确认剧本"}
           </button>
         </div>
 
         <div className={`gate-card${manifest.approvals.upscale.approved ? " is-approved" : ""}`}>
           <div>
-            <strong>Gate 2 · 升高清确认</strong>
+            <strong>高清确认</strong>
             <div className="muted">
               {manifest.approvals.upscale.approved
-                ? `已批准（${manifest.approvals.upscale.updatedAt ? new Date(manifest.approvals.upscale.updatedAt).toLocaleString("zh-CN") : ""}）`
+                ? `已确认（${manifest.approvals.upscale.updatedAt ? new Date(manifest.approvals.upscale.updatedAt).toLocaleString("zh-CN") : ""}）`
                 : policy.requireUpscaleApproval
-                  ? "未批准 · CLI 暂禁止提交 final 高清档位"
-                  : "未批准（策略已关闭强制拦截）"}
+                  ? "待确认 · 确认后才会开始自动生成高清"
+                  : "待确认（当前未开启生成前确认）"}
             </div>
           </div>
           <button
@@ -402,7 +403,7 @@ export default function EpisodeWorkbench({
             className={manifest.approvals.upscale.approved ? "" : "primary-button"}
             onClick={() => void toggleGate("upscale", !manifest.approvals.upscale.approved)}
           >
-            {manifest.approvals.upscale.approved ? "撤回批准" : "批准升高清"}
+            {manifest.approvals.upscale.approved ? "取消确认" : "确认生成高清"}
           </button>
         </div>
 
@@ -434,7 +435,7 @@ export default function EpisodeWorkbench({
             disabled={merging}
             onClick={() => void runMerge()}
           >
-            确认合并为 成片_vXX.mp4
+            确认合并
           </button>
           <button type="button" onClick={() => setShowMergeBox(false)}>
             取消
@@ -464,7 +465,7 @@ export default function EpisodeWorkbench({
           />
           <input
             value={newShotPrompt}
-            placeholder="视频提示词（可选，可后续让 Codex 填）"
+            placeholder="视频提示词（可选）"
             style={{ flex: 2 }}
             onChange={(e) => setNewShotPrompt(e.target.value)}
           />
@@ -504,7 +505,7 @@ export default function EpisodeWorkbench({
             aria-pressed={subTab === "files"}
             onClick={() => setSubTab("files")}
           >
-            目录文件
+            本集文件
           </button>
           <button
             type="button"
@@ -523,7 +524,7 @@ export default function EpisodeWorkbench({
               className="text-button"
               onClick={() => onOpenDoc(`episodes/${detail.dirName}/制作说明.md`)}
             >
-              查看 制作说明.md
+              查看制作说明
             </button>
           )}
           <button
@@ -531,7 +532,7 @@ export default function EpisodeWorkbench({
             className="text-button"
             onClick={() => onOpenDoc(`episodes/${detail.dirName}/manifest.json`)}
           >
-            编辑 manifest.json
+            编辑分镜数据
           </button>
         </div>
       </div>
@@ -541,7 +542,7 @@ export default function EpisodeWorkbench({
           {!manifest.shots.length ? (
             <div className="empty-panel">
               <p className="muted">
-                本集 <code>manifest.json</code> 还没有分镜。点上方「复制指令：写分镜」交给 Codex 生成，或点「+ 新增分镜」手动添加。
+                本集还没有分镜。可复制上方「写分镜」指令交给 AI 助手生成，或点击「+ 新增分镜」手动添加。
               </p>
             </div>
           ) : (
@@ -569,13 +570,17 @@ export default function EpisodeWorkbench({
                     <div className="shot-card-title">
                       <strong>{shot.id}</strong>
                       <span>{shot.title || "未命名镜头"}</span>
-                      <span className="pill">{shot.duration}s</span>
-                      <span className={`pill status-${shot.status}`}>{shot.status}</span>
+                      <span className="pill">
+                        {ui.generation.durationLabel(shot.duration)}
+                      </span>
+                      <span className={`pill status-${shot.status}`}>
+                        {ui.labels.shotStatus(shot.status)}
+                      </span>
                       <span className={`pill review-pill-${shot.reviewStatus}`}>
-                        {reviewLabel(shot.reviewStatus)}
+                        {ui.labels.reviewStatus(shot.reviewStatus)}
                       </span>
                       <span className="muted">
-                        草稿 {counts.draft}/{policy.maxDraftAttempts} · 高清 {counts.finalTier}/{policy.maxFinalAttempts}
+                        低清 {counts.draft}/{policy.maxDraftAttempts} · 高清 {counts.finalTier}/{policy.maxFinalAttempts}
                         {counts.manual ? ` · 手动 ${counts.manual}` : ""}
                       </span>
                     </div>
@@ -666,7 +671,7 @@ export default function EpisodeWorkbench({
                               disabled={isBusy}
                               onClick={() => void makeContactSheet(shot, shot.selectedVideo!)}
                             >
-                              抽帧联系表
+                              抽帧预览
                             </button>
                           </span>
                         )}
@@ -686,7 +691,7 @@ export default function EpisodeWorkbench({
 
                     {shot.contactSheet && (
                       <div className="shot-media-slot">
-                        <div className="slot-label">验收联系表</div>
+                        <div className="slot-label">抽帧预览</div>
                         <Asset
                           project={project}
                           document={detail.documentPath}
@@ -708,13 +713,13 @@ export default function EpisodeWorkbench({
                   <div className="shot-review-note">
                     <input
                       value={noteValue}
-                      placeholder="写给 Codex 的审片批注（例如：第 4 秒口型略偏，切兜底路由重试）"
+                      placeholder="填写修改意见（例如：第 4 秒口型略偏，建议换备用模型重跑）"
                       onChange={(e) =>
                         setNoteDrafts((prev) => ({ ...prev, [shot.id]: e.target.value }))
                       }
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && noteDirty) {
-                          void updateShot(shot.id, { reviewNote: noteValue }, "批注已保存");
+                          void updateShot(shot.id, { reviewNote: noteValue }, "意见已保存");
                         }
                       }}
                     />
@@ -724,10 +729,10 @@ export default function EpisodeWorkbench({
                         className="primary-button"
                         disabled={isBusy}
                         onClick={() =>
-                          void updateShot(shot.id, { reviewNote: noteValue }, "批注已保存")
+                          void updateShot(shot.id, { reviewNote: noteValue }, "意见已保存")
                         }
                       >
-                        保存批注
+                        保存意见
                       </button>
                     )}
                   </div>
@@ -740,7 +745,7 @@ export default function EpisodeWorkbench({
                         <table className="history-table">
                           <thead>
                             <tr>
-                              <th>档位 / 分辨率</th>
+                              <th>画质 / 分辨率</th>
                               <th>平台 / 模型</th>
                               <th>状态</th>
                               <th>文件 / 错误</th>
@@ -758,16 +763,16 @@ export default function EpisodeWorkbench({
                                 <tr key={rec.taskId} className={isSelected ? "is-selected-row" : ""}>
                                   <td>
                                     <span className={`pill tier-${rec.tier ?? "manual"}`}>
-                                      {rec.tier ?? "manual"}
+                                      {ui.labels.tier(rec.tier)}
                                     </span>{" "}
-                                    {rec.resolution} · {rec.duration}s
+                                    {rec.resolution} · {ui.generation.durationLabel(rec.duration)}
                                   </td>
                                   <td>
-                                    {rec.platform || "—"} / {rec.model || "工作流"}
+                                    {ui.labels.platform(rec.platform)} / {rec.model || "工作流"}
                                   </td>
                                   <td>
                                     <span className={`pill status-${rec.status.toLowerCase()}`}>
-                                      {rec.status}
+                                      {ui.generation.status(rec.status)}
                                     </span>
                                   </td>
                                   <td>
@@ -859,7 +864,7 @@ export default function EpisodeWorkbench({
         <div className="script-pane">
           <div className="script-pane-bar">
             <span className="muted">
-              <code>{detail.documentPath}</code>（给人阅读与确认，支持 SHA-256 冲突保护保存）
+              本集剧本（保存时自动检查外部修改）
             </span>
             <div className="inline-actions">
               {scriptEditing ? (
@@ -883,7 +888,7 @@ export default function EpisodeWorkbench({
                 </>
               ) : (
                 <button type="button" onClick={() => setScriptEditing(true)}>
-                  编辑源码
+                  编辑剧本
                 </button>
               )}
             </div>
@@ -918,9 +923,7 @@ export default function EpisodeWorkbench({
           </div>
           {!(detail.files[activeFolder] ?? []).length ? (
             <div className="empty-panel">
-              <p className="muted">
-                <code>{activeFolder}/</code> 暂无本机文件。
-              </p>
+              <p className="muted">「{activeFolder}」中暂无文件。</p>
             </div>
           ) : (
             <div className="shared-asset-grid">
@@ -998,7 +1001,7 @@ export default function EpisodeWorkbench({
           onOpenSettings={onOpenSettings}
           onSubmitted={(_taskId, routeName) => {
             setManualShot(null);
-            onNotify(`已通过「${routeName}」提交 ${manualShot.id}，后台自动轮询中`);
+            onNotify(`已使用「${routeName}」提交 ${manualShot.id}，正在生成中`);
             void onReload();
           }}
         />

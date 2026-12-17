@@ -332,10 +332,10 @@ export function parseResolutionsJson(raw: string): string[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   const parsed = JSON.parse(trimmed) as unknown;
-  if (!Array.isArray(parsed)) throw new Error("resolution 须为 JSON 数组");
+  if (!Array.isArray(parsed)) throw new Error("分辨率列表须为有效的数组格式");
   const values = parsed.map((item) => {
     if (typeof item !== "string" || !item.trim())
-      throw new Error("resolution 列表每一项须为非空字符串");
+      throw new Error("分辨率列表每一项不能为空");
     return item.trim();
   });
   return [...new Set(values)];
@@ -582,7 +582,7 @@ export type QianwenPreset = (typeof QIANWEN_PRESETS)[number];
 export const XIAOYUNQUE_PRESETS = [
   {
     id: "xyq_seedance_26",
-    label: "Seedance_2.6（新版本 · 可自由改名）",
+    label: "Seedance_2.6",
     model: "Seedance_2.6",
     modelFamilies: ["seedance"] as ProjectVideoModel[],
     resolutions: XIAOYUNQUE_1080P_RESOLUTIONS,

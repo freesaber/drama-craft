@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, errorMessage } from "./api";
+import { ui } from "./i18n";
 import type { GenerationRecord, Project } from "./types";
 
 function isTerminal(status: string) {
@@ -102,9 +103,9 @@ export default function TasksView({
     <div className="studio-page">
       <header className="studio-page-header">
         <div>
-          <h2>生成任务账本（SQLite）</h2>
+          <h2>任务记录</h2>
           <p className="muted">
-            CLI（Codex）与客户端手动触发的任务共用同一份 <code>.drama-craft/generations.sqlite3</code>。进行中：{activeCount} 条。
+            查看本项目中所有自动与手动提交的生成记录，当前进行中 {activeCount} 条。
           </p>
         </div>
         <div className="inline-actions">
@@ -121,10 +122,10 @@ export default function TasksView({
             value={filterTier}
             onChange={(e) => setFilterTier(e.target.value)}
           >
-            <option value="all">全部档位</option>
-            <option value="draft">draft（低清）</option>
-            <option value="final">final（高清）</option>
-            <option value="manual">manual（手动）</option>
+            <option value="all">全部画质</option>
+            <option value="draft">低清</option>
+            <option value="final">高清</option>
+            <option value="manual">手动</option>
           </select>
           <button
             type="button"
@@ -132,7 +133,7 @@ export default function TasksView({
             disabled={busy || activeCount === 0}
             onClick={() => void pollAll()}
           >
-            {busy ? "轮询中…" : `轮询全部进行中 (${activeCount})`}
+            {busy ? "刷新中…" : `刷新进行中 (${activeCount})`}
           </button>
         </div>
       </header>
@@ -145,17 +146,17 @@ export default function TasksView({
 
       {!visible.length ? (
         <div className="empty-panel">
-          <p className="muted">暂无匹配的生成任务记录。</p>
+          <p className="muted">暂无匹配的生成记录。</p>
         </div>
       ) : (
         <div className="project-list-panel">
           <div className="project-table-scroll">
-            <table className="project-table">
+            <table className="project-table tasks-table">
               <thead>
                 <tr>
                   <th>分集 / 镜号</th>
                   <th>平台 / 模型</th>
-                  <th>档位 / 分辨率</th>
+                  <th>画质 / 分辨率</th>
                   <th>状态</th>
                   <th>本地文件 / 错误</th>
                   <th>时间</th>
@@ -169,21 +170,21 @@ export default function TasksView({
                     <tr key={record.taskId}>
                       <td>
                         <strong>{episodeLabelFromDoc(record.document)}</strong>
-                        <div className="muted">{record.shotId} · {record.duration}s</div>
+                        <div className="muted">{record.shotId} · {ui.generation.durationLabel(record.duration)}</div>
                       </td>
                       <td>
-                        <div>{record.platform || "—"}</div>
+                        <div>{ui.labels.platform(record.platform)}</div>
                         <small className="muted">{record.model || record.provider?.profileId || "—"}</small>
                       </td>
                       <td>
                         <span className={`pill tier-${record.tier ?? "manual"}`}>
-                          {record.tier ?? "manual"}
+                          {ui.labels.tier(record.tier)}
                         </span>
                         <div className="muted">{record.resolution}</div>
                       </td>
                       <td>
                         <span className={`pill status-${record.status.toLowerCase()}`}>
-                          {record.status}
+                          {ui.generation.status(record.status)}
                         </span>
                       </td>
                       <td className="task-detail-cell">

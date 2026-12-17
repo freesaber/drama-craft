@@ -30,7 +30,7 @@ export default function SharedAssetsView({
         <div>
           <h2>公共素材库</h2>
           <p className="muted">
-            跨集复用的角色设定表、场景主图、空间机位图与独立道具（位于项目根目录 <code>公共素材/</code>）。
+            跨集复用的角色设定、场景主图、机位图与道具。
           </p>
         </div>
         <button
@@ -63,7 +63,7 @@ export default function SharedAssetsView({
 
       {!visible.length ? (
         <div className="empty-panel">
-          <p className="muted">当前分类暂无本机素材文件（或大文件尚未同步到本机）。</p>
+          <p className="muted">当前分类暂无素材文件。</p>
         </div>
       ) : (
         <div className="shared-asset-grid">

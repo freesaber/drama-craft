@@ -306,7 +306,7 @@ export default function App() {
       setCreateOpen(false);
       setProject(opened);
       setTarget({ kind: "doc", path: "AGENTS.md" });
-      setNotice("v2 项目已创建（未锁定视频模型，可直接用 Codex 打开）");
+      setNotice("项目已创建");
       const prefs = await api.preferences();
       setRecent(prefs.recent);
     } catch (e) {
@@ -329,7 +329,7 @@ export default function App() {
       setNewEpTitle("");
       setTarget({ kind: "episode", dirName: detail.dirName });
       await refreshWorkspace(project, true);
-      setNotice(`已初始化分集目录：episodes/${detail.dirName}`);
+      setNotice(`已创建分集：${detail.dirName}`);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -385,7 +385,7 @@ export default function App() {
         >
           <span className="brand-mark">剧</span>
           <strong>
-            DramaCraft<span>{ui.brand} v2</span>
+            DramaCraft<span>{ui.brand}</span>
           </strong>
         </button>
 
@@ -395,14 +395,11 @@ export default function App() {
               <span>{ui.workbench}</span>
               <b>/</b>
               <strong>{project.metadata.name}</strong>
-              <span className="pill">自动同步</span>
             </>
           ) : (
             <span>{ui.workbench}</span>
           )}
         </div>
-
-        <span className="project-toolbar-spacer" />
 
         <div className="inline-actions">
           <button
@@ -410,7 +407,7 @@ export default function App() {
             disabled={!desktop || busy}
             onClick={() => setApiDialogOpen(true)}
           >
-            平台与模型设置 ({generationSettings.profiles.length})
+            模型设置
           </button>
         </div>
       </header>
@@ -438,7 +435,7 @@ export default function App() {
             <div className="project-list-heading">
               <h1 id="project-list-title">{ui.recent}</h1>
               <span className="muted">
-                {ui.projectListResult(filteredProjects.length)} · 平台密钥跨项目共享，新建项目不锁定视频模型
+                {ui.projectListResult(filteredProjects.length)}
               </span>
             </div>
             <div className="project-list-search">
@@ -600,11 +597,11 @@ export default function App() {
               type="button"
               onClick={() =>
                 void refreshWorkspace(project, true).then(() =>
-                  setNotice("已刷新磁盘与任务状态"),
+                  setNotice("已刷新"),
                 )
               }
             >
-              手动刷新
+              刷新
             </button>
           </div>
 
@@ -646,15 +643,18 @@ export default function App() {
                             {ep.shotCount} 镜 · 成片 {ep.finalCount}
                           </span>
                           <span>
-                            {ep.approvals.script.approved ? "G1✓" : "G1·"}{" "}
-                            {ep.approvals.upscale.approved ? "G2✓" : "G2·"}
+                            {ep.approvals.script.approved && ep.approvals.upscale.approved
+                              ? "剧本✓ 高清✓"
+                              : ep.approvals.script.approved
+                                ? "剧本✓"
+                                : "待审"}
                           </span>
                         </div>
                       </button>
                     );
                   })}
                   {!episodes.length && (
-                    <p className="sidebar-empty">暂无分集，可点「+ 新建」或让 Codex 执行 CLI 初始化。</p>
+                    <p className="sidebar-empty">暂无分集，点击「+ 新建」开始第一集，或使用 AI 助手创建。</p>
                   )}
                 </div>
               </section>
@@ -676,7 +676,7 @@ export default function App() {
                     className={`sidebar-item${target.kind === "tasks" ? " is-active" : ""}`}
                     onClick={() => setTarget({ kind: "tasks" })}
                   >
-                    生成任务账本 (SQLite)
+                    任务记录
                   </button>
                 </div>
               </section>
@@ -750,7 +750,7 @@ export default function App() {
                     <div>
                       <h2>{target.path}</h2>
                       <p className="muted">
-                        Markdown / JSON 原件 · 支持 SHA-256 冲突保护保存
+                        支持查看与编辑，保存时自动检查外部修改。
                       </p>
                     </div>
                     <div className="inline-actions">
@@ -797,7 +797,7 @@ export default function App() {
                           void refreshWorkspace(project, false);
                         }}
                       >
-                        重新读取磁盘版本
+                        重新加载
                       </button>
                     </div>
                   )}
@@ -834,7 +834,7 @@ export default function App() {
             const migrated = migrateGenerationSettings(saved);
             setGenerationSettings(migrated);
             setEffectivePolicy(migrated.policy ?? DEFAULT_GENERATION_POLICY);
-            setNotice("平台账号、模型路由与生成策略已保存");
+            setNotice("设置已保存");
             if (project) void refreshWorkspace(project, false);
           }}
         />
@@ -848,9 +848,9 @@ export default function App() {
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2>创建新短剧项目（v2）</h2>
+            <h2>新建短剧项目</h2>
             <p className="muted">
-              不再锁定视频模型；创建后自动生成 <code>AGENTS.md</code>、<code>原始剧本/</code>、<code>公共素材/</code> 与 <code>episodes/</code>。
+              将在所选位置创建项目文件夹，用于管理剧本、公共素材与各集内容。
             </p>
             <form onSubmit={(e) => void submitCreate(e)}>
               <label>
@@ -864,12 +864,12 @@ export default function App() {
                 />
               </label>
               <label>
-                父目录
+                存放位置
                 <div className="directory-input">
                   <input
                     required
                     value={newParent}
-                    placeholder="选择项目存放父目录"
+                    placeholder="选择项目存放的文件夹"
                     onChange={(e) => setNewParent(e.target.value)}
                   />
                   <button
@@ -883,11 +883,11 @@ export default function App() {
                 </div>
               </label>
               <label>
-                声音目录（可选，供 AGENTS.md 参考）
+                音色参考目录（可选）
                 <div className="directory-input">
                   <input
                     value={newVoices}
-                    placeholder="留空则使用项目内配音目录"
+                    placeholder="留空则使用默认配音目录"
                     onChange={(e) => setNewVoices(e.target.value)}
                   />
                   <button
@@ -901,11 +901,11 @@ export default function App() {
                 </div>
               </label>
               <label>
-                角色目录（可选）
+                角色图目录（可选）
                 <div className="directory-input">
                   <input
                     value={newChars}
-                    placeholder="留空则在公共素材/角色/中生成"
+                    placeholder="留空则保存在项目公共素材中"
                     onChange={(e) => setNewChars(e.target.value)}
                   />
                   <button
@@ -942,9 +942,9 @@ export default function App() {
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2>新建分集目录</h2>
+            <h2>新建分集</h2>
             <p className="muted">
-              将在 <code>episodes/</code> 下创建独立目录及 <code>配音 / 素材 / 验收 / 音轨 / 制作 / 字幕</code> 子目录。
+              将为该集创建独立文件夹，用于分类存放剧本、素材、配音、视频与成片。
             </p>
             <form onSubmit={(e) => void submitNewEpisode(e)}>
               <label>
@@ -1079,7 +1079,7 @@ export default function App() {
           >
             <h2>从列表移除</h2>
             <p>
-              确定从最近项目列表移除「{removeTarget.name}」？不会删除磁盘目录。
+              确定从项目列表中移除「{removeTarget.name}」？本地文件不会被删除。
             </p>
             <div className="modal-actions">
               <button type="button" onClick={() => setRemoveTarget(null)}>

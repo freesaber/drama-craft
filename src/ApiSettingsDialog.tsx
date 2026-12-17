@@ -157,7 +157,7 @@ export function VideoApiDialog({
     if (!settings || disabled) return;
     if (tab === "policy") {
       if (await persist({ ...settings, policy: policyDraft })) {
-        setPolicySavedNotice("策略已保存");
+        setPolicySavedNotice("已保存");
         onClose();
       }
       return;
@@ -245,8 +245,9 @@ export function VideoApiDialog({
       API_PLATFORM_TYPES.find((item) => item.id === profile.type)?.label ??
       profile.type;
     if (!provider) return platformName;
-    const tokenMark = provider.hasAuthorization ? "✓" : "未填密钥";
-    return `${provider.name}（${platformName} · ${tokenMark}）`;
+    return provider.hasAuthorization
+      ? `${provider.name}（${platformName}）`
+      : `${provider.name}（${platformName} · 未配置密钥）`;
   };
 
   return (
@@ -269,7 +270,7 @@ export function VideoApiDialog({
           }}
         >
           <header className="api-list-header">
-            <h2 id={titleId}>平台与模型设置</h2>
+            <h2 id={titleId}>模型设置</h2>
             <div className="api-header-actions">
               <div className="mode-switch" role="tablist">
                 <button
@@ -308,7 +309,7 @@ export function VideoApiDialog({
                     setTab("policy");
                   }}
                 >
-                  生成策略与护栏
+                  生成策略
                 </button>
               </div>
               {tab !== "policy" && (
@@ -378,7 +379,7 @@ export function VideoApiDialog({
             <>
               <div className="route-filter-bar">
                 <p className="api-list-hint">
-                  视频与音频共用「平台账号」里的同一份 API Key（小云雀、千问、AutoDL）。模型名可自由填写；Codex 通过 <code>drama-craft-cli models list</code> 读取路由，无法读取明文密钥。
+                  管理用于视频生成和角色配音的模型，可按需切换默认视频模型。
                 </p>
                 <div className="mode-switch">
                   <button
@@ -420,7 +421,7 @@ export function VideoApiDialog({
                   <table>
                     <thead>
                       <tr>
-                        <th scope="col">默认视频</th>
+                        <th scope="col">{ui.apiProfiles.defaultColumn}</th>
                         <th scope="col">{ui.generation.profileName}</th>
                         <th scope="col">类型</th>
                         <th scope="col">{ui.apiProfiles.providerColumn}</th>
@@ -442,7 +443,7 @@ export function VideoApiDialog({
                             <td>
                               {isAudio ? (
                                 isDefaultAudio ? (
-                                  <span className="pill">默认音频</span>
+                                  <span className="pill">默认配音</span>
                                 ) : (
                                   <span className="muted">—</span>
                                 )
@@ -480,7 +481,7 @@ export function VideoApiDialog({
                               )}
                               {pendingAudioProtocol && (
                                 <div className="muted" style={{ fontSize: 11 }}>
-                                  协议待对接
+                                  暂不支持直接生成
                                 </div>
                               )}
                             </td>
@@ -537,7 +538,7 @@ export function VideoApiDialog({
           ) : tab === "providers" ? (
             <>
               <p className="api-list-hint">
-                {ui.apiProfiles.providerBaseUrlHint}
+                {ui.apiProfiles.providersTabHint}
               </p>
               {settings?.providers.length ? (
                 <div className="api-list-table">
@@ -649,11 +650,11 @@ export function VideoApiDialog({
           ) : (
             <div className="policy-editor">
               <p className="api-list-hint">
-                以下全局策略供 Codex / <code>drama-craft-cli</code> 调度使用，护栏上限由后端强制拦截；项目可在 <code>.drama-craft/project.json</code> 单独覆盖。
+                设置自动批量生成时的默认模型、画质档位与重试上限，并管理关键确认节点。
               </p>
               <div className="policy-grid">
                 <label>
-                  主力视频路由
+                  主力视频模型
                   <select
                     value={policyDraft.primaryRouteId}
                     disabled={disabled || !videoRoutes.length}
@@ -667,16 +668,16 @@ export function VideoApiDialog({
                       })
                     }
                   >
-                    <option value="">（使用默认选中视频路由）</option>
+                    <option value="">跟随列表中的默认视频模型</option>
                     {videoRoutes.map((route) => (
                       <option key={route.id} value={route.id}>
-                        {route.name}（{route.type} · {route.model || "工作流"}）
+                        {route.name}（{ui.labels.platform(route.type)} · {route.model || "工作流"}）
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  默认音频路由（TTS）
+                  默认配音模型
                   <select
                     value={policyDraft.defaultAudioRouteId}
                     disabled={disabled || !audioRoutes.length}
@@ -687,17 +688,17 @@ export function VideoApiDialog({
                       })
                     }
                   >
-                    <option value="">（未指定 / 首个音频路由）</option>
+                    <option value="">未指定</option>
                     {audioRoutes.map((route) => (
                       <option key={route.id} value={route.id}>
-                        {route.name}（{route.type}
-                        {route.type !== "autodl" ? " · 协议待对接" : ""}）
+                        {route.name}（{ui.labels.platform(route.type)}
+                        {route.type !== "autodl" ? " · 暂不支持直接生成" : ""}）
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  低清试跑分辨率（draft）
+                  低清预览分辨率
                   <input
                     value={policyDraft.draftResolution}
                     disabled={disabled}
@@ -711,7 +712,7 @@ export function VideoApiDialog({
                   />
                 </label>
                 <label>
-                  高清终稿分辨率（final）
+                  高清成片分辨率
                   <input
                     value={policyDraft.finalResolution}
                     disabled={disabled}
@@ -725,7 +726,7 @@ export function VideoApiDialog({
                   />
                 </label>
                 <label>
-                  单镜低清最大重试次数
+                  单镜低清最多重试
                   <input
                     type="number"
                     min={1}
@@ -744,7 +745,7 @@ export function VideoApiDialog({
                   />
                 </label>
                 <label>
-                  单镜高清最大重试次数
+                  单镜高清最多重试
                   <input
                     type="number"
                     min={1}
@@ -763,7 +764,7 @@ export function VideoApiDialog({
                   />
                 </label>
                 <label>
-                  单集总任务上限
+                  单集最多生成次数
                   <input
                     type="number"
                     min={1}
@@ -783,7 +784,7 @@ export function VideoApiDialog({
                 </label>
               </div>
               <div className="policy-fallbacks">
-                <span>兜底视频路由（按勾选顺序回退）</span>
+                <span>备用视频模型（按勾选顺序自动切换）</span>
                 <div className="api-editor-toggles">
                   {videoRoutes
                     .filter((route) => route.id !== policyDraft.primaryRouteId)
@@ -829,7 +830,7 @@ export function VideoApiDialog({
                       })
                     }
                   />
-                  启用 Gate 1：CLI 提交前须在客户端批准剧本
+                  自动生成视频前，需先确认剧本
                 </label>
                 <label className="checkbox-label">
                   <input
@@ -843,33 +844,32 @@ export function VideoApiDialog({
                       })
                     }
                   />
-                  启用 Gate 2：CLI 提交高清（final）前须在客户端批准升高清
+                  自动生成高清前，需先确认低清效果
                 </label>
               </div>
-              <div className="cli-info-box">
-                <strong>Codex 本地 CLI 信息</strong>
-                <div className="cli-info-row">
-                  <span>CLI 路径：</span>
-                  <code>
-                    {cliPath ??
-                      "未在客户端同目录找到 drama-craft-cli（请用 cargo build 编译）"}
-                  </code>
-                  {cliPath && (
-                    <button
-                      type="button"
-                      onClick={() => void navigator.clipboard.writeText(cliPath)}
-                    >
-                      复制
-                    </button>
+              <details className="cli-info-box">
+                <summary>高级：命令行工具与数据目录</summary>
+                <div className="cli-info-body">
+                  <div className="cli-info-row">
+                    <span>程序路径：</span>
+                    <code>{cliPath ?? "未检测到命令行工具"}</code>
+                    {cliPath && (
+                      <button
+                        type="button"
+                        onClick={() => void navigator.clipboard.writeText(cliPath)}
+                      >
+                        复制
+                      </button>
+                    )}
+                  </div>
+                  {dataDir && (
+                    <div className="cli-info-row">
+                      <span>数据目录：</span>
+                      <code>{dataDir}</code>
+                    </div>
                   )}
                 </div>
-                {dataDir && (
-                  <div className="cli-info-row">
-                    <span>配置目录：</span>
-                    <code>{dataDir}</code>
-                  </div>
-                )}
-              </div>
+              </details>
               {policySavedNotice && (
                 <p className="muted">{policySavedNotice}</p>
               )}
@@ -1234,7 +1234,9 @@ function PlatformAccountEditor({
           <label htmlFor={tokenId}>
             {provider.platform === "qianwen"
               ? ui.generation.qianwenAuthorization
-              : ui.generation.authorization}
+              : provider.platform === "xiaoyunque"
+                ? ui.generation.xiaoyunqueAuthorization
+                : ui.generation.authorization}
           </label>
           <div className="secret-input">
             <input
@@ -1247,7 +1249,9 @@ function PlatformAccountEditor({
               placeholder={
                 provider.platform === "qianwen"
                   ? ui.generation.qianwenAuthorizationPlaceholder
-                  : ui.generation.authorizationPlaceholder
+                  : provider.platform === "xiaoyunque"
+                    ? ui.generation.xiaoyunqueAuthorizationPlaceholder
+                    : ui.generation.authorizationPlaceholder
               }
               autoComplete="new-password"
             />
@@ -1262,7 +1266,9 @@ function PlatformAccountEditor({
           <small className="api-inline-hint">
             {provider.platform === "qianwen"
               ? ui.generation.qianwenAuthorizationHint
-              : ui.generation.authorizationHint}
+              : provider.platform === "xiaoyunque"
+                ? ui.generation.xiaoyunqueAuthorizationHint
+                : ui.generation.authorizationHint}
           </small>
           {(error || tokenError) && (
             <p className="warning-text" role="alert">
@@ -1471,7 +1477,7 @@ function ModelRouteEditor({
           </label>
 
           <label>
-            模型类型（共用上方平台账号密钥）
+            模型类型
             <div className="mode-switch">
               <button
                 type="button"
@@ -1479,7 +1485,7 @@ function ModelRouteEditor({
                 disabled={disabled}
                 onClick={() => applyModalityChange("video")}
               >
-                视频模型
+                视频
               </button>
               <button
                 type="button"
@@ -1487,14 +1493,14 @@ function ModelRouteEditor({
                 disabled={disabled}
                 onClick={() => applyModalityChange("audio")}
               >
-                音频模型（TTS）
+                音频
               </button>
             </div>
           </label>
 
           {adding && selectedProvider && isAudio && (isAutodl || isQianwen) && (
             <label>
-              选择音频模型预设（可选）
+              {ui.apiProfiles.chooseModelPreset}
               <select
                 value=""
                 disabled={disabled}
@@ -1515,7 +1521,7 @@ function ModelRouteEditor({
                   });
                 }}
               >
-                <option value="">选择预设快速填充…</option>
+                <option value="">选择预设…</option>
                 {isAutodl &&
                   AUTODL_AUDIO_PRESETS.map((preset) => (
                     <option key={preset.id} value={preset.workflow}>
@@ -1525,7 +1531,7 @@ function ModelRouteEditor({
                 {isQianwen &&
                   QIANWEN_AUDIO_OPTIONS.map((model) => (
                     <option key={model} value={model}>
-                      {model}（协议待对接）
+                      {model}（暂不支持直接生成）
                     </option>
                   ))}
               </select>
@@ -1585,7 +1591,7 @@ function ModelRouteEditor({
                   }
                 }}
               >
-                <option value="">{ui.apiProfiles.chooseModelPreset}</option>
+                <option value="">选择预设…</option>
                 {platform === "autodl" &&
                   AUTODL_RESOLUTION_PRESETS.map((preset) => (
                     <option key={preset.id} value={preset.id}>
@@ -1624,7 +1630,7 @@ function ModelRouteEditor({
 
           {!isAudio && (
             <div className="api-family-group">
-              <span>提示词参考族标签（可选，不再限制项目）</span>
+              <span>提示词风格（可选）</span>
               <div className="api-editor-toggles">
                 {PROJECT_VIDEO_MODELS.map((item) => (
                   <label key={item.id} className="checkbox-label">
@@ -1639,17 +1645,17 @@ function ModelRouteEditor({
                 ))}
               </div>
               <small className="api-inline-hint">
-                仅用于提示 Codex 应按哪套模型参考卡片写提示词；留空表示通用。
+                用于辅助生成对应风格的提示词，留空表示通用。
               </small>
             </div>
           )}
 
           <label>
-            给智能体的路由备注（可选）
+            备注（可选）
             <input
               value={profile.notes ?? ""}
               disabled={disabled}
-              placeholder="例如：主力长镜，双人对话稳；成本适中"
+              placeholder="例如：适合长镜头、双人对话稳定"
               onChange={(event) =>
                 setProfile({ ...profile, notes: event.target.value })
               }
@@ -1692,7 +1698,7 @@ function ModelRouteEditor({
               </datalist>
               <small>
                 {isAudio
-                  ? "共用当前平台账号的 API Key。注：目前仅 AutoDL 音频（indextts2-v1）已对接执行协议；千问/小云雀音频可先登记，后续按官方文档补齐适配器。"
+                  ? "当前支持直接生成 AutoDL 配音模型；千问与小云雀的音频模型可先保存，暂不支持直接生成。"
                   : isXiaoyunque
                     ? ui.apiProfiles.xiaoyunqueModelHint
                     : ui.generation.modelHint}

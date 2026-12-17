@@ -103,7 +103,7 @@ export default function VideoPlayerModal({
         <button
           type="button"
           className="modal-close"
-          aria-label={ui.cancel}
+          aria-label={ui.frameGallery.close}
           onClick={onClose}
         >
           ×
@@ -126,7 +126,7 @@ export default function VideoPlayerModal({
               <small>
                 {ui.generation.durationLabel(generation.duration)} ·{" "}
                 {generation.resolution}
-                {generation.seed === null ? "" : ` · Seed ${generation.seed}`}
+                {generation.seed === null ? "" : ` · 种子 ${generation.seed}`}
               </small>
             </div>
             <div
@@ -168,7 +168,7 @@ export default function VideoPlayerModal({
         {failed && <p className="warning-text">{ui.decodeError}</p>}
         <div className="modal-actions">
           <button type="button" onClick={onClose}>
-            {ui.cancel}
+            {ui.frameGallery.close}
           </button>
         </div>
       </section>

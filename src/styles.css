@@ -140,6 +140,8 @@ button {
   font-size: 13px;
   font-weight: 500;
   line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
   box-shadow: var(--shadow-xs);
   transition:
     background-color 0.14s ease,
@@ -510,9 +512,9 @@ input[type="radio"] {
 .project-list-heading {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-right: auto;
-  white-space: nowrap;
 }
 
 .project-list-heading h1 {
@@ -554,10 +556,14 @@ input[type="radio"] {
 
 .project-list-search input {
   height: 36px;
-  padding: 0 12px 0 34px;
+  padding: 0 12px;
   font-size: 13px;
   background: var(--bg-surface);
   box-shadow: var(--shadow-xs);
+}
+
+.project-list-search:has(> svg) input {
+  padding-left: 34px;
 }
 
 .project-list-actions {
@@ -615,12 +621,25 @@ input[type="radio"] {
 }
 
 .project-table th:first-child {
-  width: 32%;
+  width: 28%;
+  min-width: 180px;
 }
 
-.project-table th:last-child {
-  width: 212px;
+.project-table th:last-child,
+.project-table td:last-child:not([colspan]) {
+  width: 296px;
   text-align: right;
+  white-space: nowrap;
+}
+
+.project-table td:last-child .inline-actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
+
+.project-table td:last-child button {
+  padding: 5px 10px;
+  font-size: 12.5px;
 }
 
 .project-table tbody tr + tr {
@@ -3669,7 +3688,7 @@ input[type="radio"] {
 }
 
 .api-list-modal {
-  width: min(860px, 92vw);
+  width: min(980px, 94vw);
 }
 
 .api-child-backdrop {
@@ -3680,6 +3699,7 @@ input[type="radio"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -3731,7 +3751,8 @@ input[type="radio"] {
 }
 
 .api-list-table tbody th {
-  width: 100%;
+  width: auto;
+  min-width: 150px;
   font-weight: 500;
   color: var(--text-primary);
   overflow-wrap: anywhere;
@@ -3765,6 +3786,7 @@ input[type="radio"] {
 
 .api-profile-actions {
   display: flex;
+  flex-wrap: nowrap;
   gap: 6px;
 }
 
@@ -5766,6 +5788,10 @@ input[type="radio"] {
 
 .sidebar-item {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
@@ -6216,10 +6242,21 @@ input[type="radio"] {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 10px 12px;
+  font-size: 12px;
+}
+
+.cli-info-box summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-weight: 500;
+  user-select: none;
+}
+
+.cli-info-body {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
+  margin-top: 8px;
 }
 
 .cli-info-row {
@@ -6319,10 +6356,91 @@ input[type="radio"] {
   flex-wrap: nowrap;
 }
 
+.inline-actions select,
+.inline-actions input,
+.ref-picker-actions select {
+  width: auto;
+  min-width: 124px;
+}
+
+.topbar > .inline-actions,
+.topbar .brand,
+.pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.project-table.tasks-table {
+  table-layout: auto;
+  min-width: 820px;
+}
+
+.project-table.tasks-table th,
+.project-table.tasks-table td {
+  width: auto;
+  vertical-align: middle;
+}
+
+.project-table.tasks-table th {
+  white-space: nowrap;
+}
+
+.history-table {
+  min-width: 700px;
+}
+
+.history-table th,
+.history-table td:last-child {
+  white-space: nowrap;
+}
+
+.history-table td {
+  vertical-align: middle;
+}
+
+.history-table td button {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
 .route-filter-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  margin: 10px 0 12px;
+}
+
+.route-filter-bar .api-list-hint {
+  margin: 0;
+  flex: 1 1 320px;
+}
+
+.modal label .mode-switch {
+  display: inline-flex;
+  width: fit-content;
+  margin-top: 6px;
+}
+
+.policy-grid label,
+.manual-gen-form label {
+  margin: 0;
+}
+
+.policy-grid input,
+.policy-grid select,
+.manual-gen-form input,
+.manual-gen-form select {
+  margin-top: 0;
+}
+
+.policy-editor .checkbox-label {
+  margin: 4px 0;
+}
+
+.shot-media-slot .asset-card {
+  border: 0;
+  padding: 0;
+  background: transparent;
 }
