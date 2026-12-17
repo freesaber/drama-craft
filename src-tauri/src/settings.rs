@@ -203,6 +203,10 @@ pub struct ApiProfile {
     pub prompt_extend: bool,
     #[serde(default)]
     pub has_authorization: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl ApiProfile {
@@ -232,7 +236,165 @@ impl Default for ApiProfile {
             watermark: false,
             prompt_extend: false,
             has_authorization: false,
+            notes: String::new(),
+            tags: Vec::new(),
         }
+    }
+}
+
+fn default_draft_resolution() -> String {
+    "480p横(16:9)".into()
+}
+
+fn default_final_resolution() -> String {
+    "1080p横(16:9)".into()
+}
+
+fn default_max_draft_attempts() -> u32 {
+    3
+}
+
+fn default_max_final_attempts() -> u32 {
+    2
+}
+
+fn default_max_episode_jobs() -> u32 {
+    60
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationPolicy {
+    #[serde(default)]
+    pub primary_route_id: String,
+    #[serde(default)]
+    pub fallback_route_ids: Vec<String>,
+    #[serde(default = "default_draft_resolution")]
+    pub draft_resolution: String,
+    #[serde(default = "default_final_resolution")]
+    pub final_resolution: String,
+    #[serde(default = "default_max_draft_attempts")]
+    pub max_draft_attempts: u32,
+    #[serde(default = "default_max_final_attempts")]
+    pub max_final_attempts: u32,
+    #[serde(default = "default_max_episode_jobs")]
+    pub max_episode_jobs: u32,
+    #[serde(default = "default_true")]
+    pub require_script_approval: bool,
+    #[serde(default = "default_true")]
+    pub require_upscale_approval: bool,
+}
+
+impl Default for GenerationPolicy {
+    fn default() -> Self {
+        Self {
+            primary_route_id: String::new(),
+            fallback_route_ids: Vec::new(),
+            draft_resolution: default_draft_resolution(),
+            final_resolution: default_final_resolution(),
+            max_draft_attempts: default_max_draft_attempts(),
+            max_final_attempts: default_max_final_attempts(),
+            max_episode_jobs: default_max_episode_jobs(),
+            require_script_approval: true,
+            require_upscale_approval: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationPolicyOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_route_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_route_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_draft_attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_final_attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_episode_jobs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_script_approval: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_upscale_approval: Option<bool>,
+}
+
+impl GenerationPolicy {
+    pub fn apply_override(&self, patch: &GenerationPolicyOverride) -> Self {
+        let mut out = self.clone();
+        if let Some(v) = &patch.primary_route_id {
+            out.primary_route_id = v.trim().to_owned();
+        }
+        if let Some(v) = &patch.fallback_route_ids {
+            out.fallback_route_ids = v
+                .iter()
+                .map(|item| item.trim().to_owned())
+                .filter(|item| !item.is_empty())
+                .collect();
+        }
+        if let Some(v) = &patch.draft_resolution {
+            if !v.trim().is_empty() {
+                out.draft_resolution = v.trim().to_owned();
+            }
+        }
+        if let Some(v) = &patch.final_resolution {
+            if !v.trim().is_empty() {
+                out.final_resolution = v.trim().to_owned();
+            }
+        }
+        if let Some(v) = patch.max_draft_attempts {
+            out.max_draft_attempts = v.clamp(1, 50);
+        }
+        if let Some(v) = patch.max_final_attempts {
+            out.max_final_attempts = v.clamp(1, 50);
+        }
+        if let Some(v) = patch.max_episode_jobs {
+            out.max_episode_jobs = v.clamp(1, 1000);
+        }
+        if let Some(v) = patch.require_script_approval {
+            out.require_script_approval = v;
+        }
+        if let Some(v) = patch.require_upscale_approval {
+            out.require_upscale_approval = v;
+        }
+        out
+    }
+
+    pub fn normalize(&mut self, valid_profile_ids: &HashSet<String>, fallback_primary: &str) {
+        self.primary_route_id = self.primary_route_id.trim().to_owned();
+        if !self.primary_route_id.is_empty() && !valid_profile_ids.contains(&self.primary_route_id)
+        {
+            self.primary_route_id.clear();
+        }
+        if self.primary_route_id.is_empty() && !fallback_primary.is_empty() {
+            self.primary_route_id = fallback_primary.to_owned();
+        }
+        let mut seen = HashSet::new();
+        if !self.primary_route_id.is_empty() {
+            seen.insert(self.primary_route_id.clone());
+        }
+        self.fallback_route_ids.retain_mut(|id| {
+            *id = id.trim().to_owned();
+            !id.is_empty() && valid_profile_ids.contains(id) && seen.insert(id.clone())
+        });
+        if self.draft_resolution.trim().is_empty() {
+            self.draft_resolution = default_draft_resolution();
+        } else {
+            self.draft_resolution = self.draft_resolution.trim().to_owned();
+        }
+        if self.final_resolution.trim().is_empty() {
+            self.final_resolution = default_final_resolution();
+        } else {
+            self.final_resolution = self.final_resolution.trim().to_owned();
+        }
+        self.max_draft_attempts = self.max_draft_attempts.clamp(1, 50);
+        self.max_final_attempts = self.max_final_attempts.clamp(1, 50);
+        self.max_episode_jobs = self.max_episode_jobs.clamp(1, 1000);
     }
 }
 
@@ -249,6 +411,8 @@ pub struct Configuration {
     pub active_profile_ids: HashMap<String, String>,
     #[serde(default = "default_resolution")]
     pub default_resolution: String,
+    #[serde(default)]
+    pub policy: GenerationPolicy,
 }
 
 fn default_resolution() -> String {
@@ -682,6 +846,7 @@ impl Configuration {
             if self.default_resolution.is_empty() {
                 self.default_resolution = default_resolution();
             }
+            self.policy.normalize(&HashSet::new(), "");
             return Ok(self);
         }
 
@@ -706,7 +871,7 @@ impl Configuration {
             };
             profile.platform_type = provider_platform;
 
-            // Normalize and validate model_families
+            // Normalize optional model_families tags (no longer locks projects).
             let mut normalized_families = Vec::new();
             let mut seen_families = HashSet::new();
             for raw_family in &profile.model_families {
@@ -715,16 +880,20 @@ impl Configuration {
                     continue;
                 }
                 if !VALID_MODEL_FAMILIES.contains(&key.as_str()) {
-                    return Err(AppError::new("config", "适用项目模型族无效"));
+                    return Err(AppError::new("config", "适用提示词参考族无效"));
                 }
                 if seen_families.insert(key.clone()) {
                     normalized_families.push(key);
                 }
             }
-            if normalized_families.is_empty() {
-                return Err(AppError::new("config", "请至少选择一个适用项目模型族"));
-            }
             profile.model_families = normalized_families;
+            profile.notes = profile.notes.trim().to_owned();
+            profile.tags = profile
+                .tags
+                .iter()
+                .map(|tag| tag.trim().to_owned())
+                .filter(|tag| !tag.is_empty())
+                .collect();
 
             if profile.platform_type == "autodl" {
                 migrate_legacy_endpoints(profile);
@@ -887,8 +1056,13 @@ impl Configuration {
         } else if self.default_resolution.is_empty() {
             self.default_resolution = default_resolution();
         }
+        self.policy.normalize(&ids, &self.active_profile_id);
         Ok(self)
     }
+}
+
+pub fn parse_resolutions_list(raw: &str) -> Vec<String> {
+    parse_resolutions_json(raw).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -927,6 +1101,7 @@ mod tests {
             active_profile_id: "legacy".into(),
             active_profile_ids: HashMap::new(),
             default_resolution: default_resolution(),
+            policy: GenerationPolicy::default(),
         }
     }
 
@@ -952,7 +1127,7 @@ mod tests {
 
         let mut no_family = config();
         no_family.profiles[0].model_families.clear();
-        assert!(no_family.normalize().is_err());
+        assert!(no_family.normalize().is_ok());
 
         let empty = Configuration {
             schema_version: 2,
@@ -961,6 +1136,7 @@ mod tests {
             active_profile_id: "deleted-profile".into(),
             active_profile_ids: HashMap::new(),
             default_resolution: default_resolution(),
+            policy: GenerationPolicy::default(),
         }
         .normalize()
         .unwrap();
@@ -1034,6 +1210,7 @@ mod tests {
                 ("qianwen".into(), p4.clone()),
             ]),
             default_resolution: String::new(),
+            policy: GenerationPolicy::default(),
         };
         let legacy_tokens = HashMap::from([
             ("legacy".into(), "Token same".into()),

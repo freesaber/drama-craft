@@ -1,8 +1,17 @@
 [package]
 name = "drama-craft"
-version = "0.1.0"
-description = "Local Markdown drama workbench"
+version = "0.2.0"
+description = "Agent-first local short-drama studio"
 edition = "2021"
+default-run = "drama-craft"
+
+[[bin]]
+name = "drama-craft"
+path = "src/main.rs"
+
+[[bin]]
+name = "drama-craft-cli"
+path = "src/bin/drama-craft-cli.rs"
 
 [lib]
 name = "drama_craft_lib"
@@ -28,5 +37,7 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+dirs = "6"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]

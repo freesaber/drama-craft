@@ -1,873 +1,431 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, chooseDirectory, desktop, errorMessage } from "./api";
-import BatchGenerateDialog from "./BatchGenerateDialog";
-import BatchAudioDialog from "./BatchAudioDialog";
 import { AudioApiDialog, VideoApiDialog } from "./ApiSettingsDialog";
-import FirstFrameGalleryDialog from "./FirstFrameGalleryDialog";
-import MergeDialog from "./MergeDialog";
-import { isOverviewDocument, sortDocuments } from "./markdown";
+import EpisodeWorkbench from "./EpisodeWorkbench";
+import Preview from "./Preview";
+import SharedAssetsView from "./SharedAssetsView";
+import TasksView from "./TasksView";
+import VideoPlayerModal from "./VideoPlayerModal";
+import { ui } from "./i18n";
 import {
   filterAndSortProjects,
   projectPage,
   projectPageCount,
 } from "./projectList";
-import { ui } from "./i18n";
-import Storyboard from "./BoardView";
-import TaskListView from "./TaskListView";
-import { retryGenerationDownload } from "./generationRetry";
-import { applySourcePatch, fieldPatch, parseStoryboard } from "./storyboard";
-import { applyBatchVideoDocument } from "./batchVideo";
-import { useUnsavedChanges } from "./useUnsavedChanges";
 import type {
-  BatchJob,
-  BatchJobItem,
   Candidate,
   DocumentEntry,
+  EpisodeDetail,
+  EpisodeSummary,
+  GenerationPolicy,
+  GenerationRecord,
   GenerationSettings,
   Project,
   Recent,
+  SharedAssetFile,
   Snapshot,
-  SourcePatch,
-  SupportedVideoModel,
 } from "./types";
 import {
-  PROJECT_VIDEO_MODELS,
-  activeRouteIdForModel,
+  DEFAULT_GENERATION_POLICY,
   migrateGenerationSettings,
-  normalizeProjectVideoModel,
-  optionsFromProfile,
-  projectModelBadge,
-  projectModelLabel,
-  routesForModel,
 } from "./videoWorkflows";
 
-const projectListIcons = {
-  search: "M21 21l-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
-  folder:
-    "M3 7V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z",
-  plus: "M12 5v14M5 12h14",
-  project:
-    "M5 5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5Zm9-2v5h5M9 12h6m-6 4h6",
-  terminal:
-    "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Zm4 3 3 3-3 3m6 0h4",
-  copy: "M8 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v3M8 10a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9Z",
-  rename: "m14 6 4 4M4 20l1-5L16 4a2.8 2.8 0 0 1 4 4L9 19l-5 1Z",
-  remove: "M6 6l12 12M18 6 6 18",
+type WorkspaceTarget =
+  | { kind: "episode"; dirName: string }
+  | { kind: "doc"; path: string }
+  | { kind: "shared" }
+  | { kind: "tasks" };
+
+const EMPTY_SETTINGS: GenerationSettings = {
+  schemaVersion: 2,
+  providers: [],
+  profiles: [],
+  activeProfileId: "",
+  activeProfileIds: {},
+  defaultResolution: "480p横(16:9)",
+  policy: DEFAULT_GENERATION_POLICY,
 };
 
-function ProjectListIcon({ name }: { name: keyof typeof projectListIcons }) {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={projectListIcons[name]} />
-    </svg>
-  );
+function displayPath(raw: string) {
+  return raw.replace(/^\\\\\?\\/, "");
 }
 
 export default function App() {
-  const { ask: discardChanges, dialog: unsavedDialog } = useUnsavedChanges();
-  const [project, setProject] = useState<Project | null>(null);
-  const [documents, setDocuments] = useState<DocumentEntry[]>([]);
-  const [path, setPath] = useState("");
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [text, setText] = useState("");
   const [recent, setRecent] = useState<Recent[]>([]);
   const [projectSearch, setProjectSearch] = useState("");
-  const [currentProjectPage, setCurrentProjectPage] = useState(1);
-  const [pendingRecentRemoval, setPendingRecentRemoval] =
-    useState<Recent | null>(null);
-  const [pendingRecentRename, setPendingRecentRename] = useState<Recent | null>(
-    null,
-  );
-  const [renameName, setRenameName] = useState("");
-  const [renameFolder, setRenameFolder] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [conflict, setConflict] = useState(false);
-  const [mode, setMode] = useState<"board" | "source">("board");
-  const [workspaceView, setWorkspaceView] = useState<"storyboard" | "tasks">(
-    "storyboard",
-  );
-  const [batchJobs, setBatchJobs] = useState<BatchJob[]>([]);
-  const [showBatchDialog, setShowBatchDialog] = useState(false);
-  const [showAudioBatchDialog, setShowAudioBatchDialog] = useState(false);
-  const [apiDialog, setApiDialog] = useState<"video" | "audio" | null>(null);
-  const [showFrameGallery, setShowFrameGallery] = useState(false);
-  const [showMergeDialog, setShowMergeDialog] = useState(false);
-  const [discardedShots, setDiscardedShots] = useState<string[]>([]);
-  const appliedBatchItems = useRef(new Set<string>());
-  const [activeShot, setActiveShot] = useState(0);
-  const pendingJump = useRef<number | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [project, setProject] = useState<Project | null>(null);
+  const [documents, setDocuments] = useState<DocumentEntry[]>([]);
+  const [episodes, setEpisodes] = useState<EpisodeSummary[]>([]);
+  const [sharedAssets, setSharedAssets] = useState<SharedAssetFile[]>([]);
+  const [allRecords, setAllRecords] = useState<GenerationRecord[]>([]);
+  const [target, setTarget] = useState<WorkspaceTarget>({ kind: "doc", path: "剧本大纲.md" });
+  const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetail | null>(null);
+  const [episodeRecords, setEpisodeRecords] = useState<GenerationRecord[]>([]);
+  const [docSnapshot, setDocSnapshot] = useState<Snapshot | null>(null);
+  const [docDraft, setDocDraft] = useState("");
+  const [docEditing, setDocEditing] = useState(false);
+  const [docConflict, setDocConflict] = useState(false);
+
   const [generationSettings, setGenerationSettings] =
-    useState<GenerationSettings>({
-      schemaVersion: 2,
-      providers: [],
-      profiles: [],
-      activeProfileId: "",
-      defaultResolution: "480p横(864*480)",
-    });
-  const [modal, setModal] = useState<"project" | "open" | "libraries" | null>(
-    null,
+    useState<GenerationSettings>(EMPTY_SETTINGS);
+  const [effectivePolicy, setEffectivePolicy] = useState<GenerationPolicy>(
+    DEFAULT_GENERATION_POLICY,
   );
-  const [name, setName] = useState("");
-  const [videoModel, setVideoModel] = useState<SupportedVideoModel>("h3");
-  const [parent, setParent] = useState("");
-  const [characterDirectory, setCharacterDirectory] = useState("");
-  const [voiceDirectory, setVoiceDirectory] = useState("");
-  const [defaultVoiceDirectory, setDefaultVoiceDirectory] = useState("");
-  const [pendingProject, setPendingProject] = useState("");
+  const [apiDialog, setApiDialog] = useState<"video" | "audio" | null>(null);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newParent, setNewParent] = useState("");
+  const [newVoices, setNewVoices] = useState("");
+  const [newChars, setNewChars] = useState("");
+  const [defaultVoices, setDefaultVoices] = useState("");
+
+  const [newEpisodeOpen, setNewEpisodeOpen] = useState(false);
+  const [newEpId, setNewEpId] = useState("");
+  const [newEpTitle, setNewEpTitle] = useState("");
+
   const [candidates, setCandidates] = useState<{
     root: string;
     list: Candidate[];
   } | null>(null);
-  const editor = useRef<HTMLTextAreaElement>(null);
-  const dirty = snapshot !== null && text !== snapshot.text;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
+  const [renameTarget, setRenameTarget] = useState<{
+    item: Recent;
+    name: string;
+    renameFolder: boolean;
+  } | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<Recent | null>(null);
+  const [globalPlayer, setGlobalPlayer] = useState<GenerationRecord | null>(null);
 
-  const board = useMemo(() => parseStoryboard(text), [text]);
-  const episodeMergeRunning = useMemo(
-    () =>
-      batchJobs.some(
-        (job) =>
-          job.jobType === "merge" &&
-          ["scheduled", "running"].includes(job.status) &&
-          job.document.replace(/\\/g, "/") === path.replace(/\\/g, "/"),
-      ),
-    [batchJobs, path],
-  );
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const fingerprintRef = useRef("");
+  const docEditingRef = useRef(false);
+  docEditingRef.current = docEditing;
+  const docDraftRef = useRef("");
+  docDraftRef.current = docDraft;
+  const docSnapshotRef = useRef<Snapshot | null>(null);
+  docSnapshotRef.current = docSnapshot;
+  const targetRef = useRef<WorkspaceTarget>(target);
+  targetRef.current = target;
+
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 2800);
+    const timer = window.setTimeout(() => setNotice(""), 3200);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  const projectModel = normalizeProjectVideoModel(
-    project?.metadata.videoModel,
+
+  const loadGlobalState = useCallback(async () => {
+    if (!desktop) return;
+    const [prefs, gen] = await Promise.all([
+      api.preferences(),
+      api.generationSettings(),
+    ]);
+    setRecent(prefs.recent);
+    const migrated = migrateGenerationSettings(gen);
+    setGenerationSettings(migrated);
+    setEffectivePolicy(migrated.policy ?? DEFAULT_GENERATION_POLICY);
+  }, []);
+
+  useEffect(() => {
+    void loadGlobalState().catch((e) => setError(errorMessage(e)));
+  }, [loadGlobalState]);
+
+  const refreshWorkspace = useCallback(
+    async (activeProject: Project, bumpMedia = false) => {
+      const [scanRes, eps, shared, catalog] = await Promise.all([
+        api.scan(activeProject.handle),
+        api.listEpisodes(activeProject.handle),
+        api.sharedAssets(activeProject.handle),
+        api.modelCatalog(activeProject.handle),
+      ]);
+      setDocuments(scanRes.documents);
+      setEpisodes(eps);
+      setSharedAssets(shared);
+      setEffectivePolicy(catalog.policy);
+
+      const current = targetRef.current;
+      if (current.kind === "episode") {
+        try {
+          const [detail, recs] = await Promise.all([
+            api.loadEpisode(activeProject.handle, current.dirName),
+            api.listEpisodeGenerations(activeProject.handle, current.dirName),
+          ]);
+          setEpisodeDetail(detail);
+          setEpisodeRecords(recs);
+        } catch {
+          setEpisodeDetail(null);
+          setEpisodeRecords([]);
+        }
+      } else if (current.kind === "tasks") {
+        const recs = await api.listAllGenerations(activeProject.handle, 250);
+        setAllRecords(recs);
+      } else if (current.kind === "doc") {
+        try {
+          const snap = await api.read(activeProject.handle, current.path);
+          const dirty =
+            docEditingRef.current &&
+            docSnapshotRef.current !== null &&
+            docDraftRef.current !== docSnapshotRef.current.text;
+          if (dirty && docSnapshotRef.current?.hash !== snap.hash) {
+            setDocConflict(true);
+          } else {
+            setDocSnapshot(snap);
+            setDocDraft(snap.text);
+            setDocConflict(false);
+          }
+        } catch {
+          setDocSnapshot(null);
+        }
+      }
+      if (bumpMedia) {
+        setRefreshKey((k) => k + 1);
+      }
+    },
+    [],
   );
-  const projectVideoProfiles = useMemo(
-    () => routesForModel(generationSettings, projectModel),
-    [generationSettings, projectModel],
-  );
-  const projectActiveVideoProfileId = useMemo(
-    () => activeRouteIdForModel(generationSettings, projectModel),
-    [generationSettings, projectModel],
-  );
-  const activeVideoOptions = useMemo(() => {
-    const profile = projectVideoProfiles.find(
-      (item) => item.id === projectActiveVideoProfileId,
-    );
-    return optionsFromProfile(profile, projectModel);
-  }, [projectVideoProfiles, projectActiveVideoProfileId, projectModel]);
+
+  // Load selected view whenever target changes
+  useEffect(() => {
+    if (!project) return;
+    setDocEditing(false);
+    setDocConflict(false);
+    void refreshWorkspace(project, false).catch((e) => setError(errorMessage(e)));
+  }, [project, target, refreshWorkspace]);
+
+  // Automatic file-change detection via lightweight backend fingerprint + focus check
+  useEffect(() => {
+    if (!project) return;
+    let alive = true;
+    const check = async () => {
+      try {
+        const fp = await api.fingerprint(project.handle);
+        if (!alive) return;
+        if (fingerprintRef.current && fingerprintRef.current !== fp) {
+          fingerprintRef.current = fp;
+          await refreshWorkspace(project, true);
+        } else if (!fingerprintRef.current) {
+          fingerprintRef.current = fp;
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    };
+    const timer = window.setInterval(() => void check(), 2200);
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [project, refreshWorkspace]);
+
+  const openPath = async (path: string, inspect = true) => {
+    setBusy(true);
+    setError("");
+    try {
+      if (inspect) {
+        const list = await api.inspect(path);
+        if (list.length > 0) {
+          setCandidates({ root: path, list });
+          return;
+        }
+      }
+      if (project) {
+        await api.close(project.handle).catch(() => {});
+      }
+      const opened = await api.open(path);
+      fingerprintRef.current = "";
+      setCandidates(null);
+      setProject(opened);
+      const eps = await api.listEpisodes(opened.handle);
+      if (eps.length > 0) {
+        setTarget({ kind: "episode", dirName: eps[0].dirName });
+      } else {
+        setTarget({ kind: "doc", path: "剧本大纲.md" });
+      }
+      if (opened.warning) setNotice(opened.warning);
+      const prefs = await api.preferences();
+      setRecent(prefs.recent);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenDirectory = async () => {
+    const chosen = await chooseDirectory();
+    if (chosen) void openPath(chosen, true);
+  };
+
+  const openCreateModal = async () => {
+    setError("");
+    try {
+      const prefs = await api.preferences();
+      const dirs = prefs.newProjectDirectories;
+      let voices = dirs?.voiceDirectory ?? "";
+      if (!voices) {
+        try {
+          voices = defaultVoices || (await api.defaultVoiceDirectory());
+          setDefaultVoices(voices);
+        } catch {
+          voices = "";
+        }
+      }
+      setNewName("");
+      setNewParent(dirs?.parent ?? "");
+      setNewVoices(voices);
+      setNewChars(dirs?.characterDirectory ?? "");
+      setCreateOpen(true);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const submitCreate = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!newName.trim() || !newParent.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (project) {
+        await api.close(project.handle).catch(() => {});
+      }
+      const opened = await api.create(
+        newParent.trim(),
+        newName.trim(),
+        newChars.trim() || undefined,
+        newVoices.trim() || undefined,
+      );
+      fingerprintRef.current = "";
+      setCreateOpen(false);
+      setProject(opened);
+      setTarget({ kind: "doc", path: "AGENTS.md" });
+      setNotice("v2 项目已创建（未锁定视频模型，可直接用 Codex 打开）");
+      const prefs = await api.preferences();
+      setRecent(prefs.recent);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitNewEpisode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!project || !newEpTitle.trim()) return;
+    const id = newEpId.trim() || String(episodes.length + 1).padStart(4, "0");
+    setBusy(true);
+    setError("");
+    try {
+      const detail = await api.initEpisode(project.handle, id, newEpTitle.trim());
+      setNewEpisodeOpen(false);
+      setNewEpId("");
+      setNewEpTitle("");
+      setTarget({ kind: "episode", dirName: detail.dirName });
+      await refreshWorkspace(project, true);
+      setNotice(`已初始化分集目录：episodes/${detail.dirName}`);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const goHome = async () => {
+    if (project) {
+      await api.close(project.handle).catch(() => {});
+    }
+    setProject(null);
+    setEpisodeDetail(null);
+    setDocSnapshot(null);
+    fingerprintRef.current = "";
+    await loadGlobalState().catch(() => {});
+  };
+
+  const saveCurrentDoc = async () => {
+    if (!project || target.kind !== "doc" || !docSnapshot) return;
+    try {
+      const saved = await api.save(
+        project.handle,
+        target.path,
+        docDraft,
+        docSnapshot.hash,
+      );
+      setDocSnapshot(saved);
+      setDocDraft(saved.text);
+      setDocEditing(false);
+      setDocConflict(false);
+      setNotice("已保存");
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
   const filteredProjects = useMemo(
     () => filterAndSortProjects(recent, projectSearch),
     [recent, projectSearch],
   );
-  const totalProjectPages = projectPageCount(filteredProjects.length);
-  const visibleProjects = useMemo(
-    () => projectPage(filteredProjects, currentProjectPage),
-    [filteredProjects, currentProjectPage],
-  );
-  useEffect(() => {
-    setCurrentProjectPage((page) => Math.min(page, totalProjectPages));
-  }, [totalProjectPages]);
-  const textRef = useRef(text);
-  textRef.current = text;
-  const pathRef = useRef(path);
-  pathRef.current = path;
-  const snapshotRef = useRef(snapshot);
-  snapshotRef.current = snapshot;
-  const run = useCallback(async (action: () => Promise<void>) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      await action();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }, []);
-  const loadPreferences = useCallback(async () => {
-    const prefs = await api.preferences();
-    setRecent(prefs.recent);
-  }, []);
-  useEffect(() => {
-    if (desktop) {
-      void loadPreferences().catch((e) => setError(errorMessage(e)));
-      void api
-        .defaultVoiceDirectory()
-        .then(setDefaultVoiceDirectory)
-        .catch((e) => setError(errorMessage(e)));
-      void api
-        .generationSettings()
-        .then((settings) =>
-          setGenerationSettings(migrateGenerationSettings(settings)),
-        )
-        .catch((e) => setError(errorMessage(e)));
-    }
-  }, [loadPreferences]);
-  useEffect(() => {
-    if (!project || !path) {
-      setDiscardedShots([]);
-      return;
-    }
-    let cancelled = false;
-    void api
-      .listDiscardedShots(project.handle, path)
-      .then((ids) => {
-        if (!cancelled) setDiscardedShots(ids);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(errorMessage(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [project, path]);
-  const toggleDiscardedShot = async (shotId: string, discarded: boolean) => {
-    if (!project) return;
-    try {
-      setDiscardedShots(
-        await api.setShotDiscarded(project.handle, path, shotId, discarded),
-      );
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  };
-  const replaceDocument = (nextPath: string, next: Snapshot) => {
-    if (nextPath !== path) {
-      setMode("board");
-      setActiveShot(0);
-      setShowFrameGallery(false);
-    }
-    setPath(nextPath);
-    setSnapshot(next);
-    setText(next.text);
-    setConflict(false);
-  };
-  const scan = async (current: Project) => {
-    const result = await api.scan(current.handle);
-    const sorted = sortDocuments(result.documents);
-    setDocuments(sorted);
-    if (result.warnings.length) setNotice(result.warnings.join("\n"));
-    return sorted;
-  };
-  const installProject = async (next: Project) => {
-    if (project) await api.close(project.handle);
-    setProject(next);
-    setMode("board");
-    setWorkspaceView("storyboard");
-    setBatchJobs([]);
-    appliedBatchItems.current.clear();
-    setDiscardedShots([]);
-    setActiveShot(0);
-    setPath("");
-    setSnapshot(null);
-    setText("");
-    setConflict(false);
-    setNotice(next.warning ?? "");
-    setCandidates(null);
-    setShowFrameGallery(false);
-    setModal(null);
-    const docs = await scan(next);
-    if (docs.length)
-      replaceDocument(docs[0].path, await api.read(next.handle, docs[0].path));
-    await loadPreferences();
-  };
-  const openReadyProject = async (selected: string) => {
-    try {
-      await installProject(await api.open(selected));
-    } catch (e) {
-      if (
-        e &&
-        typeof e === "object" &&
-        "code" in e &&
-        e.code === "project_setup"
-      ) {
-        const voices =
-          defaultVoiceDirectory || (await api.defaultVoiceDirectory());
-        setDefaultVoiceDirectory(voices);
-        setPendingProject(selected);
-        setVideoModel("h3");
-        setCharacterDirectory("");
-        setVoiceDirectory(voices);
-        setCandidates(null);
-        setModal("libraries");
-        return;
-      }
-      throw e;
-    }
-  };
-  const openPath = (selected: string, inspect = true) =>
-    run(async () => {
-      if (dirty && !(await discardChanges())) return;
-      if (inspect) {
-        const list = await api.inspect(selected);
-        if (list.length) {
-          setCandidates({ root: selected, list });
-          return;
-        }
-      }
-      await openReadyProject(selected);
-    });
-  const openDirectory = () =>
-    run(async () => {
-      if (dirty && !(await discardChanges())) return;
-      setParent("");
-      setModal("open");
-    });
-  const selectDocument = (next: string) =>
-    run(async () => {
-      if (!project || next === path) return;
-      if (dirty && !(await discardChanges())) return;
-      replaceDocument(next, await api.read(project.handle, next));
-      setNotice("");
-    });
-  const save = () =>
-    run(async () => {
-      if (!project || !snapshot || !dirty) return;
-      try {
-        replaceDocument(
-          path,
-          await api.save(project.handle, path, text, snapshot.hash),
-        );
-        setNotice(ui.saved);
-      } catch (e) {
-        if (e && typeof e === "object" && "code" in e && e.code === "conflict")
-          setConflict(true);
-        throw e;
-      }
-    });
-  const revert = () =>
-    run(async () => {
-      if (!snapshot || !dirty) return;
-      if (!(await discardChanges())) return;
-      textRef.current = snapshot.text;
-      setText(snapshot.text);
-      setConflict(false);
-      setNotice(ui.reverted);
-    });
-  const refresh = (automatic = false) =>
-    run(async () => {
-      if (!project) return;
-      await scan(project);
-      setRefreshKey((key) => key + 1);
-      if (!path || !snapshot) return;
-      try {
-        const disk = await api.read(project.handle, path);
-        if (disk.hash !== snapshot.hash) {
-          if (dirty) {
-            setConflict(true);
-          } else {
-            replaceDocument(path, disk);
-            setNotice(ui.externalReloaded);
-          }
-        }
-      } catch (e) {
-        if (dirty) setConflict(true);
-        throw e;
-      }
-    });
-  const refreshIfChanged = async () => {
-    if (!project || !path || !snapshot || busyRef.current) return;
-    try {
-      const disk = await api.read(project.handle, path);
-      if (disk.hash !== snapshot.hash) await refresh(true);
-    } catch (e) {
-      if (dirtyRef.current) setConflict(true);
-      else setError(errorMessage(e));
-    }
-  };
-  const callbacks = useRef({ save, refreshIfChanged });
-  callbacks.current = { save, refreshIfChanged };
-  useEffect(() => {
-    const focus = () => {
-      void callbacks.current.refreshIfChanged();
-    };
-    const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void callbacks.current.save();
-      }
-    };
-    const unload = (event: BeforeUnloadEvent) => {
-      if (dirtyRef.current) {
-        event.preventDefault();
-        event.returnValue = "";
-      }
-    };
-    window.addEventListener("focus", focus);
-    window.addEventListener("keydown", key);
-    window.addEventListener("beforeunload", unload);
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    if (desktop)
-      void getCurrentWindow()
-        .onCloseRequested(async (event) => {
-          if (dirtyRef.current || busyRef.current) {
-            event.preventDefault();
-            if (busyRef.current) return;
-            // Prevent the DOM unload handler from asking a second time.
-            busyRef.current = true;
-            try {
-              if (await discardChanges()) {
-                dirtyRef.current = false;
-                await getCurrentWindow().destroy();
-              }
-            } finally {
-              busyRef.current = false;
-            }
-          }
-        })
-        .then((fn) => {
-          if (disposed) fn();
-          else unlisten = fn;
-        })
-        .catch((e) => setError(errorMessage(e)));
-    return () => {
-      disposed = true;
-      unlisten?.();
-      window.removeEventListener("focus", focus);
-      window.removeEventListener("keydown", key);
-      window.removeEventListener("beforeunload", unload);
-    };
-  }, [discardChanges]);
-  const home = () =>
-    run(async () => {
-      if (dirty && !(await discardChanges())) return;
-      if (project) await api.close(project.handle);
-      setProject(null);
-      setSnapshot(null);
-      setText("");
-      setPath("");
-      setDocuments([]);
-      setNotice("");
-      setConflict(false);
-      setWorkspaceView("storyboard");
-      setBatchJobs([]);
-      appliedBatchItems.current.clear();
-      setShowBatchDialog(false);
-      setShowAudioBatchDialog(false);
-      setShowFrameGallery(false);
-      setApiDialog(null);
-    });
-  const reload = () =>
-    run(async () => {
-      if (!project || (dirty && !(await discardChanges()))) return;
-      replaceDocument(path, await api.read(project.handle, path));
-    });
-  const submitModal = () =>
-    run(async () => {
-      if (modal === "open") {
-        if (!parent.trim()) return;
-        const list = await api.inspect(parent.trim());
-        if (list.length) {
-          setModal(null);
-          setCandidates({ root: parent.trim(), list });
-          return;
-        }
-        await openReadyProject(parent.trim());
-      } else if (modal === "project") {
-        if (!parent || !name.trim() || !voiceDirectory.trim()) return;
-        const created = await api.create(
-          parent.trim(),
-          name.trim(),
-          characterDirectory.trim() || undefined,
-          voiceDirectory.trim(),
-          videoModel,
-        );
-        await api.close(created.handle);
-        await loadPreferences();
-        setModal(null);
-        setNotice(ui.projectCreated);
-      } else if (modal === "libraries") {
-        if (!pendingProject || !voiceDirectory.trim()) return;
-        await installProject(
-          await api.open(
-            pendingProject,
-            characterDirectory.trim() || undefined,
-            voiceDirectory.trim(),
-            videoModel,
-          ),
-        );
-        setPendingProject("");
-      }
-    });
-  const jumpEditor = (offset: number) => {
-    const area = editor.current;
-    if (!area) return;
-    area.focus();
-    area.setSelectionRange(offset, offset);
-    const lines = text.slice(0, offset).split("\n").length;
-    area.scrollTop = Math.max(0, (lines - 3) * 24);
-  };
-  useEffect(() => {
-    if (pendingJump.current === null) return;
-    const offset = pendingJump.current;
-    pendingJump.current = null;
-    if (mode === "source") jumpEditor(offset);
-    else
-      document
-        .getElementById(`shot-card-${activeShot}`)
-        ?.scrollIntoView({ block: "start" });
-  }, [mode, activeShot, path, text]);
-  const jump = (offset: number) => {
-    const index = board.cards.findIndex((card) => card.offset === offset);
-    if (index >= 0) setActiveShot(index);
-    if (mode === "source") jumpEditor(offset);
-    else
-      document
-        .getElementById(`shot-card-${index}`)
-        ?.scrollIntoView({ block: "start", behavior: "smooth" });
-  };
-  const showSource = (offset: number) => {
-    pendingJump.current = offset;
-    setMode("source");
-    if (mode === "source") jumpEditor(offset);
-  };
-  const apply = (patch: SourcePatch, nextIndex?: number) => {
-    try {
-      const next = applySourcePatch(textRef.current, patch);
-      textRef.current = next;
-      setText(next);
-      if (nextIndex !== undefined) {
-        setActiveShot(nextIndex);
-        pendingJump.current = 0;
-      }
-      return true;
-    } catch (e) {
-      setError(errorMessage(e));
-      return false;
-    }
-  };
-  const configureGeneration = () => setApiDialog("video");
-  const savePromptPatch = async (patch: SourcePatch) => {
-    if (!project || !snapshot) throw new Error(ui.generation.noDocument);
-    if (snapshot.readonly) throw new Error(ui.readonly);
-    if (busyRef.current) throw new Error(ui.busy);
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      const nextText = applySourcePatch(textRef.current, patch);
-      const saved = await api.save(
-        project.handle,
-        path,
-        nextText,
-        snapshot.hash,
-      );
-      replaceDocument(path, saved);
-      setNotice(ui.saved);
-    } catch (e) {
-      if (e && typeof e === "object" && "code" in e && e.code === "conflict")
-        setConflict(true);
-      throw e;
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  };
-  const useGeneratedVideo = async (index: number, reference: string) => {
-    if (!project || !snapshot) throw new Error(ui.generation.noDocument);
-    if (snapshot.readonly) throw new Error(ui.readonly);
-    if (busyRef.current) throw new Error(ui.busy);
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      const current = parseStoryboard(textRef.current);
-      const card = current.cards[index];
-      if (!card) throw new Error(ui.generation.shotChanged);
-      const nextText = applySourcePatch(
-        textRef.current,
-        fieldPatch(current, card.fields.videoFile, reference),
-      );
-      textRef.current = nextText;
-      setText(nextText);
-      const saved = await api.save(
-        project.handle,
-        path,
-        nextText,
-        snapshot.hash,
-      );
-      replaceDocument(path, saved);
-      setRefreshKey((key) => key + 1);
-      setNotice(ui.generation.videoApplied);
-    } catch (e) {
-      if (e && typeof e === "object" && "code" in e && e.code === "conflict")
-        setConflict(true);
-      setError(errorMessage(e));
-      throw e;
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  };
-  const applyBatchVideo = useCallback(
-    async (
-      documentPath: string,
-      shotId: string,
-      reference: string,
-      replaceExisting: boolean,
-    ) => {
-      if (!project) return false;
-      const currentSnapshot = snapshotRef.current;
-      const currentPath = pathRef.current;
-      const isCurrent = documentPath === currentPath;
-      if (
-        isCurrent &&
-        (!currentSnapshot ||
-          currentSnapshot.readonly ||
-          dirtyRef.current ||
-          busyRef.current)
-      )
-        return false;
-      if (isCurrent) {
-        busyRef.current = true;
-        setBusy(true);
-      }
-      try {
-        const result = await applyBatchVideoDocument(
-          {
-            read: api.read,
-            save: api.save,
-            exists: async (handle, document, current) =>
-              (await api.media(handle, document, current)).exists,
-          },
-          project.handle,
-          documentPath,
-          shotId,
-          reference,
-          isCurrent && currentSnapshot
-            ? { ...currentSnapshot, text: textRef.current }
-            : undefined,
-          replaceExisting,
-        );
-        if (isCurrent && result.changed) {
-          replaceDocument(currentPath, result.snapshot);
-          setRefreshKey((key) => key + 1);
-          setNotice(ui.batch.applyVideo);
-        }
-        return true;
-      } catch (e) {
-        if (
-          isCurrent &&
-          e &&
-          typeof e === "object" &&
-          "code" in e &&
-          e.code === "conflict"
-        )
-          setConflict(true);
-        setError(errorMessage(e));
-        return false;
-      } finally {
-        if (isCurrent) {
-          busyRef.current = false;
-          setBusy(false);
-        }
-      }
-    },
-    [project],
-  );
-  const refreshBatchJobs = useCallback(async () => {
-    if (!project) return;
-    const jobs = await api.syncBatchJobs(project.handle);
-    setBatchJobs(jobs);
-  }, [project]);
-  const retryBatchGenerationDownload = useCallback(
-    async (job: BatchJob, item: BatchJobItem) => {
-      if (!project || !item.generationTaskId) return;
-      const record = await retryGenerationDownload(
-        item.generationTaskId,
-        (taskId) => api.pollGeneration(project.handle, taskId),
-      );
-      const applied = await applyBatchVideo(
-        job.document,
-        item.shotId,
-        record.localFile,
-        true,
-      );
-      if (applied) {
-        await api.markBatchVideoApplied(
-          project.handle,
-          item.itemId,
-          record.localFile,
-        );
-        appliedBatchItems.current.add(item.itemId);
-      }
-      setBatchJobs(await api.syncBatchJobs(project.handle));
-    },
-    [project, applyBatchVideo],
-  );
-  useEffect(() => {
-    if (!project) return;
-    let cancelled = false;
-    let running = false;
-    const sameJobs = (left: BatchJob[], right: BatchJob[]) =>
-      left.length === right.length &&
-      left.every(
-        (job, index) =>
-          job.jobId === right[index]?.jobId &&
-          job.status === right[index]?.status &&
-          job.updatedAt === right[index]?.updatedAt &&
-          job.itemCompleted === right[index]?.itemCompleted &&
-          job.itemCancelled === right[index]?.itemCancelled &&
-          job.itemFailed === right[index]?.itemFailed,
-      );
-    const applyCompletedVideos = async (
-      jobs: BatchJob[],
-      completedBeforePoll: Set<string>,
-    ) => {
-      const handledShots = new Set<string>();
-      for (const job of jobs) {
-        if (job.jobType !== "generation") continue;
-        for (const item of job.items) {
-          const shotKey = `${job.document}\u0000${item.shotId}`;
-          if (
-            item.status !== "completed" ||
-            !item.localFile ||
-            item.appliedAt ||
-            handledShots.has(shotKey) ||
-            appliedBatchItems.current.has(item.itemId)
-          )
-            continue;
-          handledShots.add(shotKey);
-          if (
-            await applyBatchVideo(
-              job.document,
-              item.shotId,
-              item.localFile,
-              !completedBeforePoll.has(item.itemId),
-            )
-          ) {
-            await api.markBatchVideoApplied(
-              project.handle,
-              item.itemId,
-              item.localFile,
-            );
-            appliedBatchItems.current.add(item.itemId);
-          }
-        }
-      }
-    };
-    const tick = async () => {
-      if (running) return;
-      running = true;
-      try {
-        const synced = await api.syncBatchJobs(project.handle);
-        const completedBeforePoll = new Set(
-          synced.flatMap((job) =>
-            job.items
-              .filter((item) => item.status === "completed")
-              .map((item) => item.itemId),
-          ),
-        );
-        const active = synced.some((job) =>
-          ["scheduled", "running"].includes(job.status),
-        );
-        if (!active && synced.length === 0) {
-          if (!cancelled) {
-            setBatchJobs((current) => (current.length ? [] : current));
-          }
-          return;
-        }
-        for (const job of synced) {
-          for (const item of job.items) {
-            if (
-              !item.generationTaskId ||
-              !["submitted", "running"].includes(item.status)
-            )
-              continue;
-            try {
-              if (job.jobType === "audio")
-                await api.pollAudio(project.handle, item.generationTaskId);
-              else if (job.jobType === "generation")
-                await api.pollGeneration(project.handle, item.generationTaskId);
-            } catch {
-              /* keep polling later */
-            }
-          }
-        }
-        const afterPoll = await api.syncBatchJobs(project.handle);
-        if (cancelled) return;
-        await applyCompletedVideos(afterPoll, completedBeforePoll);
-        if (cancelled) return;
-        await api.advanceBatchJobs(project.handle).catch(() => null);
-        if (cancelled) return;
-        const audioAdvanced = await api
-          .advanceAudioJobs(project.handle)
-          .catch(() => null);
-        if (cancelled) return;
-        const latestJobs =
-          audioAdvanced?.jobs ?? (await api.syncBatchJobs(project.handle));
-        setBatchJobs((current) =>
-          sameJobs(current, latestJobs) ? current : latestJobs,
-        );
-      } catch {
-        /* batch runner is best-effort while the project stays open */
-      } finally {
-        running = false;
-      }
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 3000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [project, applyBatchVideo]);
+  const totalPages = projectPageCount(filteredProjects.length);
+  const visibleProjects = projectPage(filteredProjects, currentPage);
+
   return (
     <div className="app-shell">
-      <header className={project ? "topbar" : "topbar home-topbar"}>
+      <header className="topbar">
         <button
           className="brand"
-          onClick={() => void home()}
+          onClick={() => void goHome()}
           disabled={busy}
           aria-label={ui.home}
         >
           <span className="brand-mark">剧</span>
           <strong>
-            DramaCraft<span>{ui.brand}</span>
+            DramaCraft<span>{ui.brand} v2</span>
           </strong>
         </button>
+
         <div className="breadcrumb">
           {project ? (
             <>
               <span>{ui.workbench}</span>
               <b>/</b>
               <strong>{project.metadata.name}</strong>
-              <span
-                className={`project-model-badge model-${projectModel}`}
-                title={projectModelLabel(projectModel)}
-              >
-                {projectModelLabel(projectModel)}
-              </span>
+              <span className="pill">自动同步</span>
             </>
           ) : (
             <span>{ui.workbench}</span>
           )}
         </div>
+
+        <span className="project-toolbar-spacer" />
+
+        <div className="inline-actions">
+          <button
+            type="button"
+            disabled={!desktop || busy}
+            onClick={() => setApiDialog("video")}
+          >
+            视频 API 与策略 ({generationSettings.profiles.length})
+          </button>
+          <button
+            type="button"
+            disabled={!desktop || busy}
+            onClick={() => setApiDialog("audio")}
+          >
+            音频 API
+          </button>
+        </div>
       </header>
+
       {!desktop && <div className="banner neutral">{ui.browser}</div>}
       {error && (
         <div role="alert" className="banner error">
-          {error}
+          <span>{error}</span>
           <button onClick={() => setError("")} aria-label="关闭错误">
             ×
           </button>
@@ -880,174 +438,119 @@ export default function App() {
           </div>
         </div>
       )}
+
       {!project ? (
         <main className="home-page">
           <div className="project-list-toolbar">
             <div className="project-list-heading">
               <h1 id="project-list-title">{ui.recent}</h1>
-              <span aria-live="polite">
-                {ui.projectListResult(filteredProjects.length)}
+              <span className="muted">
+                {ui.projectListResult(filteredProjects.length)} · 平台密钥跨项目共享，新建项目不锁定视频模型
               </span>
             </div>
             <div className="project-list-search">
-              <ProjectListIcon name="search" />
               <input
-                type="search"
                 value={projectSearch}
-                onChange={(event) => {
-                  setProjectSearch(event.target.value);
-                  setCurrentProjectPage(1);
+                onChange={(e) => {
+                  setProjectSearch(e.target.value);
+                  setCurrentPage(1);
                 }}
                 placeholder={ui.searchProjects}
-                aria-label={ui.searchProjects}
               />
             </div>
             <div className="project-list-actions">
               <button
+                type="button"
                 disabled={!desktop || busy}
-                onClick={() => void openDirectory()}
+                onClick={() => setApiDialog("video")}
               >
-                <ProjectListIcon name="folder" />
+                平台设置
+              </button>
+              <button
+                type="button"
+                disabled={!desktop || busy}
+                onClick={() => void handleOpenDirectory()}
+              >
                 {ui.open}
               </button>
               <button
+                type="button"
                 className="primary-button"
                 disabled={!desktop || busy}
-                onClick={() => {
-                  void run(async () => {
-                    const { newProjectDirectories: directories } =
-                      await api.preferences();
-                    const voices =
-                      directories?.voiceDirectory ||
-                      defaultVoiceDirectory ||
-                      (await api.defaultVoiceDirectory());
-                    setName("");
-                    setVideoModel("h3");
-                    setParent(directories?.parent ?? "");
-                    setCharacterDirectory(
-                      directories?.characterDirectory ?? "",
-                    );
-                    setVoiceDirectory(voices);
-                    setModal("project");
-                  });
-                }}
+                onClick={() => void openCreateModal()}
               >
-                <ProjectListIcon name="plus" />
-                {ui.create}
+                + {ui.create}
               </button>
             </div>
           </div>
+
           <div className="project-list-panel">
             <div className="project-table-scroll">
-              <table
-                className="project-table"
-                aria-labelledby="project-list-title"
-              >
+              <table className="project-table" aria-labelledby="project-list-title">
                 <thead>
                   <tr>
-                    <th scope="col">{ui.projectName}</th>
-                    <th scope="col">{ui.directoryPath}</th>
-                    <th scope="col">{ui.projectActions}</th>
+                    <th>{ui.projectName}</th>
+                    <th>{ui.directoryPath}</th>
+                    <th>{ui.projectActions}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleProjects.map((item) => {
-                    const displayPath = item.path.replace(/^\\\\\?\\/, "");
-                    return (
-                      <tr key={item.path}>
-                        <td>
+                  {visibleProjects.map((item) => (
+                    <tr key={item.path}>
+                      <td>
+                        <button
+                          className="recent-project-main"
+                          disabled={busy}
+                          onClick={() => void openPath(item.path, false)}
+                        >
+                          <strong>{item.name}</strong>
+                        </button>
+                      </td>
+                      <td className="project-directory">{displayPath(item.path)}</td>
+                      <td>
+                        <div className="inline-actions">
                           <button
-                            className="recent-project-main"
-                            title={item.name}
-                            disabled={busy}
-                            onClick={() => void openPath(item.path)}
+                            type="button"
+                            onClick={() => void api.openInTerminal(item.path)}
                           >
-                            <span className="project-icon">
-                              <ProjectListIcon name="project" />
-                            </span>
-                            <strong>{item.name}</strong>
-                            <span
-                              className={`project-model-badge model-${normalizeProjectVideoModel(item.videoModel)}`}
-                              title={projectModelLabel(item.videoModel)}
-                            >
-                              {projectModelBadge(item.videoModel)}
-                            </span>
+                            终端
                           </button>
-                        </td>
-                        <td className="project-directory" title={displayPath}>
-                          {displayPath}
-                        </td>
-                        <td>
-                          <div className="recent-actions">
-                            <button
-                              title={ui.openInTerminal}
-                              aria-label={ui.openInTerminal}
-                              disabled={busy}
-                              onClick={() =>
-                                void run(() => api.openInTerminal(item.path))
-                              }
-                            >
-                              <ProjectListIcon name="terminal" />
-                            </button>
-                            <button
-                              title={ui.openInExplorer}
-                              aria-label={ui.openInExplorer}
-                              disabled={busy}
-                              onClick={() =>
-                                void run(() => api.openDirectory(item.path))
-                              }
-                            >
-                              <ProjectListIcon name="folder" />
-                            </button>
-                            <button
-                              title={ui.copyPath}
-                              aria-label={ui.copyPath}
-                              disabled={busy}
-                              onClick={() =>
-                                void run(async () => {
-                                  await navigator.clipboard.writeText(
-                                    displayPath,
-                                  );
-                                  setNotice(ui.pathCopied);
-                                })
-                              }
-                            >
-                              <ProjectListIcon name="copy" />
-                            </button>
-                            <button
-                              title={ui.renameProject}
-                              aria-label={ui.renameProject}
-                              disabled={busy}
-                              onClick={() => {
-                                setPendingRecentRename(item);
-                                setRenameName(item.name);
-                                setRenameFolder(true);
-                              }}
-                            >
-                              <ProjectListIcon name="rename" />
-                            </button>
-                            <button
-                              className="recent-remove-btn"
-                              title={ui.removeRecent}
-                              aria-label={ui.removeRecent}
-                              disabled={busy}
-                              onClick={() => setPendingRecentRemoval(item)}
-                            >
-                              <ProjectListIcon name="remove" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {visibleProjects.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void api.openDirectory(item.path)}
+                          >
+                            目录
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRenameTarget({
+                                item,
+                                name: item.name,
+                                renameFolder: false,
+                              })
+                            }
+                          >
+                            重命名
+                          </button>
+                          <button
+                            type="button"
+                            className="danger-button"
+                            onClick={() => setRemoveTarget(item)}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!visibleProjects.length && (
                     <tr>
                       <td colSpan={3}>
-                        <div className="empty-recent">
-                          <span className="project-icon">
-                            <ProjectListIcon name="project" />
-                          </span>
-                          {recent.length ? ui.noProjectMatch : ui.noRecent}
+                        <div className="empty-panel">
+                          <p className="muted">
+                            {recent.length ? ui.noProjectMatch : ui.noRecent}
+                          </p>
                         </div>
                       </td>
                     </tr>
@@ -1055,858 +558,593 @@ export default function App() {
                 </tbody>
               </table>
             </div>
-            {totalProjectPages > 1 && (
-              <nav className="project-pagination" aria-label={ui.pagination}>
+            {totalPages > 1 && (
+              <nav className="project-pagination">
                 <button
-                  disabled={busy || currentProjectPage === 1}
-                  onClick={() =>
-                    setCurrentProjectPage((page) => Math.max(1, page - 1))
-                  }
+                  disabled={currentPage === 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 >
-                  {ui.previousPage}
+                  上一页
                 </button>
                 <span>
-                  {currentProjectPage} / {totalProjectPages}
+                  {currentPage} / {totalPages}
                 </span>
                 <button
-                  disabled={busy || currentProjectPage === totalProjectPages}
-                  onClick={() =>
-                    setCurrentProjectPage((page) =>
-                      Math.min(totalProjectPages, page + 1),
-                    )
-                  }
+                  disabled={currentPage === totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 >
-                  {ui.nextPage}
+                  下一页
                 </button>
               </nav>
             )}
           </div>
         </main>
       ) : (
-        <>
-          {workspaceView !== "tasks" && (
-            <div className="project-toolbar">
-              <div className="project-location" title={project.root}>
-                <ProjectListIcon name="folder" />
-                <span>{project.root.replace(/^\\\\\?\\/, "")}</span>
-              </div>
-              <div className="project-location-actions">
-                <button
-                  title={ui.copyPath}
-                  aria-label={ui.copyPath}
-                  onClick={() => {
-                    const documentPath = `${project.root.replace(/[\\/]+$/, "")}\\${path.replace(/^[/\\]+/, "").replaceAll("/", "\\")}`;
-                    void navigator.clipboard
-                      .writeText(documentPath.replace(/^\\\\\?\\/, ""))
-                      .then(() => setNotice(ui.pathCopied))
-                      .catch((e) => setError(errorMessage(e)));
-                  }}
-                >
-                  <ProjectListIcon name="copy" />
-                </button>
-                <button
-                  disabled={busy}
-                  title={ui.openInTerminal}
-                  aria-label={ui.openInTerminal}
-                  onClick={() => {
-                    void run(async () => {
-                      await api.openInTerminal(project.root);
-                    });
-                  }}
-                >
-                  <ProjectListIcon name="terminal" />
-                </button>
-                <button
-                  disabled={busy}
-                  title={ui.openInExplorer}
-                  aria-label={ui.openInExplorer}
-                  onClick={() => {
-                    void run(async () => {
-                      await api.openDirectory(project.root);
-                    });
-                  }}
-                >
-                  <ProjectListIcon name="folder" />
-                </button>
-              </div>
-              <span className="project-toolbar-spacer" />
-              <button disabled={busy} onClick={() => void refresh()}>
-                {ui.refresh}
-              </button>
-              <button disabled={busy} onClick={configureGeneration}>
-                {ui.generation.apiSettings}
-              </button>
-              <button disabled={busy} onClick={() => setApiDialog("audio")}>
-                {ui.audio.apiSettings}
+        <div className="workspace-v2">
+          <div className="project-toolbar">
+            <div className="project-location" title={displayPath(project.root)}>
+              <span>{displayPath(project.root)}</span>
+            </div>
+            <div className="inline-actions">
+              <button
+                type="button"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(displayPath(project.root))
+                    .then(() => setNotice(ui.pathCopied))
+                }
+              >
+                复制路径
               </button>
               <button
-                disabled={busy}
-                onClick={() => {
-                  setWorkspaceView("tasks");
-                  void refreshBatchJobs().catch((e) =>
-                    setError(errorMessage(e)),
-                  );
-                }}
+                type="button"
+                onClick={() => void api.openInTerminal(project.root)}
               >
-                {ui.batch.tasks}
+                在终端打开
+              </button>
+              <button
+                type="button"
+                onClick={() => void api.openDirectory(project.root)}
+              >
+                打开目录
               </button>
             </div>
-          )}
-          {conflict && (
-            <div className="banner conflict" role="alert">
-              <span>{ui.conflict}</span>
-              <button disabled={busy} onClick={() => void reload()}>
-                {ui.reload}
-              </button>
-            </div>
-          )}
-          {workspaceView === "tasks" ? (
-            <TaskListView
-              project={project}
-              jobs={batchJobs}
-              busy={busy}
-              onBack={() => setWorkspaceView("storyboard")}
-              onRefresh={refreshBatchJobs}
-              onJobsChange={setBatchJobs}
-              onRetryGeneration={retryBatchGenerationDownload}
-            />
-          ) : (
-            <main className="workspace storyboard-workspace">
-              <aside className="sidebar">
-                <div className="sidebar-heading">
-                  {ui.docs}
-                  <span>{documents.length}</span>
-                </div>
-                <nav className="document-list">
-                  {documents.map((doc) => (
-                    <button
-                      key={doc.path}
-                      title={doc.path}
-                      disabled={busy}
-                      className={doc.path === path ? "selected" : ""}
-                      onClick={() => void selectDocument(doc.path)}
-                    >
-                      <span>▤</span>
-                      {doc.name}
-                    </button>
-                  ))}
-                  {!documents.length && (
-                    <p className="muted empty-nav">{ui.noDocs}</p>
-                  )}
-                </nav>
-                <div className="sidebar-heading shot-heading">
-                  {ui.shots}
-                  <span>{board.cards.length}</span>
-                </div>
-                <nav className="shot-list">
-                  {board.cards.map((shot) => (
-                    <button
-                      key={`${shot.id}-${shot.offset}`}
-                      className={
-                        board.cards[activeShot]?.offset === shot.offset
-                          ? "selected"
-                          : ""
-                      }
-                      onClick={() => jump(shot.offset)}
-                    >
-                      <code>{shot.id}</code>
-                      <span>{shot.title}</span>
-                    </button>
-                  ))}
-                  {!board.cards.length && (
-                    <p className="muted empty-nav">{ui.noShots}</p>
-                  )}
-                </nav>
-                <div className="sidebar-footer">{ui.outlineNote}</div>
-              </aside>
-              <section className="editor-panel">
-                <div className="panel-heading">
-                  <div>
-                    <strong>{path.split("/").at(-1) || ui.raw}</strong>
-                    <small>
-                      {mode === "source"
-                        ? ui.raw
-                        : board.cards.length
-                          ? ui.board.count(board.cards.length)
-                          : ui.board.read}
-                    </small>
-                  </div>
-                  <div
-                    className="chapter-nav"
-                    aria-label={ui.chapterNavigation}
+            <span className="project-toolbar-spacer" />
+            <button
+              type="button"
+              onClick={() =>
+                void refreshWorkspace(project, true).then(() =>
+                  setNotice("已刷新磁盘与任务状态"),
+                )
+              }
+            >
+              手动刷新
+            </button>
+          </div>
+
+          <div className="workspace-body">
+            <aside className="studio-sidebar">
+              <section className="sidebar-section">
+                <div className="sidebar-section-head">
+                  <span>分集（{episodes.length}）</span>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      setNewEpId(String(episodes.length + 1).padStart(4, "0"));
+                      setNewEpTitle("");
+                      setNewEpisodeOpen(true);
+                    }}
                   >
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        documents.findIndex((doc) => doc.path === path) <= 0
-                      }
-                      onClick={() => {
-                        const index = documents.findIndex(
-                          (doc) => doc.path === path,
-                        );
-                        if (index > 0)
-                          void selectDocument(documents[index - 1].path);
-                      }}
-                    >
-                      {ui.previousChapter}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        documents.findIndex((doc) => doc.path === path) < 0 ||
-                        documents.findIndex((doc) => doc.path === path) >=
-                          documents.length - 1
-                      }
-                      onClick={() => {
-                        const index = documents.findIndex(
-                          (doc) => doc.path === path,
-                        );
-                        if (index >= 0 && index < documents.length - 1)
-                          void selectDocument(documents[index + 1].path);
-                      }}
-                    >
-                      {ui.nextChapter}
-                    </button>
-                  </div>
-                  <div className="mode-switch" aria-label={ui.board.mode}>
-                    <button
-                      aria-pressed={mode === "board"}
-                      onClick={() => {
-                        const offset = editor.current?.selectionStart ?? 0;
-                        const index = board.cards.reduce(
-                          (last, card, i) => (card.offset <= offset ? i : last),
-                          -1,
-                        );
-                        if (mode === "source" && index >= 0)
-                          setActiveShot(index);
-                        pendingJump.current = offset;
-                        setMode("board");
-                      }}
-                    >
-                      {ui.board.mode}
-                    </button>
-                    <button
-                      aria-pressed={mode === "source"}
-                      onClick={() =>
-                        showSource(board.cards[activeShot]?.offset ?? 0)
-                      }
-                    >
-                      {ui.raw}
-                    </button>
-                  </div>
-                  <div className="save-actions">
-                    <span className={`save-status ${dirty ? "dirty" : ""}`}>
-                      {snapshot?.readonly
-                        ? ui.readonly
-                        : dirty
-                          ? ui.unsaved
-                          : ui.saved}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={busy || !dirty || snapshot?.readonly}
-                      onClick={() => void revert()}
-                    >
-                      {ui.revert}
-                    </button>
-                    <button
-                      className="primary-button"
-                      disabled={busy || !dirty || snapshot?.readonly}
-                      onClick={() => void save()}
-                    >
-                      {busy ? ui.busy : ui.save}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        busy || !board.cards.length || isOverviewDocument(path)
-                      }
-                      onClick={() => setShowFrameGallery(true)}
-                    >
-                      {ui.frameGallery.open}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        !board.cards.length ||
-                        isOverviewDocument(path) ||
-                        snapshot?.readonly
-                      }
-                      onClick={() => setShowBatchDialog(true)}
-                    >
-                      {ui.batch.generate}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        !board.episode.dialogues.length ||
-                        isOverviewDocument(path)
-                      }
-                      onClick={() => setShowAudioBatchDialog(true)}
-                    >
-                      {ui.batch.audio}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        !board.cards.length ||
-                        isOverviewDocument(path) ||
-                        snapshot?.readonly
-                      }
-                      onClick={() => setShowMergeDialog(true)}
-                    >
-                      {ui.batch.merge}
-                    </button>
-                  </div>
+                    + 新建
+                  </button>
                 </div>
-                {snapshot && mode === "source" ? (
-                  <textarea
-                    ref={editor}
-                    className="markdown-editor"
-                    aria-label={ui.editorLabel}
-                    spellCheck={false}
-                    wrap="off"
-                    value={text}
-                    disabled={busy}
-                    onChange={(event) => setText(event.target.value)}
-                  />
-                ) : snapshot ? (
-                  <Storyboard
-                    key={path}
-                    board={board}
-                    project={project}
-                    document={path}
-                    documents={documents}
-                    refreshKey={refreshKey}
-                    busy={busy}
-                    apply={apply}
-                    savePatch={savePromptPatch}
-                    readonly={Boolean(snapshot.readonly)}
-                    source={showSource}
-                    active={activeShot}
-                    select={setActiveShot}
-                    defaultVideoApiProfileId={projectActiveVideoProfileId}
-                    videoProviders={generationSettings.providers}
-                    videoApiProfiles={projectVideoProfiles}
-                    videoWorkflow={activeVideoOptions}
-                    configureGeneration={configureGeneration}
-                    useVideo={useGeneratedVideo}
-                    showSourceActions={!isOverviewDocument(path)}
-                    discardedShotIds={discardedShots}
-                    onToggleDiscarded={(shotId, discarded) => {
-                      void toggleDiscardedShot(shotId, discarded);
-                    }}
-                    onMediaPlaced={() => {
-                      setRefreshKey((key) => key + 1);
-                      setNotice(ui.episodeData.mediaPlaced);
-                    }}
-                    onMediaChanged={(message) => {
-                      setRefreshKey((key) => key + 1);
-                      setNotice(message);
-                    }}
-                  />
-                ) : (
-                  <div className="empty-editor">
-                    <span className="empty-editor-icon">
-                      <ProjectListIcon name="project" />
-                    </span>
-                    <p>{ui.empty}</p>
-                  </div>
-                )}
-                <div className="editor-footer">
-                  <span>{ui.statusHint}</span>
-                  <span>
-                    {text.length.toLocaleString()} 字符 · {board.cards.length}{" "}
-                    镜
-                  </span>
+                <div className="sidebar-list">
+                  {episodes.map((ep) => {
+                    const active =
+                      target.kind === "episode" && target.dirName === ep.dirName;
+                    return (
+                      <button
+                        key={ep.dirName}
+                        type="button"
+                        className={`sidebar-item${active ? " is-active" : ""}`}
+                        onClick={() =>
+                          setTarget({ kind: "episode", dirName: ep.dirName })
+                        }
+                      >
+                        <div className="sidebar-item-title">
+                          <strong>{ep.episodeId}</strong> {ep.title}
+                        </div>
+                        <div className="sidebar-item-meta">
+                          <span>
+                            {ep.shotCount} 镜 · 成片 {ep.finalCount}
+                          </span>
+                          <span>
+                            {ep.approvals.script.approved ? "G1✓" : "G1·"}{" "}
+                            {ep.approvals.upscale.approved ? "G2✓" : "G2·"}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {!episodes.length && (
+                    <p className="sidebar-empty">暂无分集，可点「+ 新建」或让 Codex 执行 CLI 初始化。</p>
+                  )}
                 </div>
               </section>
+
+              <section className="sidebar-section">
+                <div className="sidebar-section-head">
+                  <span>工作区</span>
+                </div>
+                <div className="sidebar-list">
+                  <button
+                    type="button"
+                    className={`sidebar-item${target.kind === "shared" ? " is-active" : ""}`}
+                    onClick={() => setTarget({ kind: "shared" })}
+                  >
+                    公共素材库 ({sharedAssets.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`sidebar-item${target.kind === "tasks" ? " is-active" : ""}`}
+                    onClick={() => setTarget({ kind: "tasks" })}
+                  >
+                    生成任务账本 (SQLite)
+                  </button>
+                </div>
+              </section>
+
+              <section className="sidebar-section">
+                <div className="sidebar-section-head">
+                  <span>项目文档</span>
+                </div>
+                <div className="sidebar-list">
+                  {documents.map((doc) => {
+                    const active =
+                      target.kind === "doc" && target.path === doc.path;
+                    return (
+                      <button
+                        key={doc.path}
+                        type="button"
+                        className={`sidebar-item${active ? " is-active" : ""}`}
+                        onClick={() => setTarget({ kind: "doc", path: doc.path })}
+                      >
+                        {doc.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            </aside>
+
+            <main className="studio-main">
+              {target.kind === "episode" && episodeDetail && (
+                <EpisodeWorkbench
+                  project={project}
+                  detail={episodeDetail}
+                  records={episodeRecords}
+                  sharedAssets={sharedAssets}
+                  settings={generationSettings}
+                  effectivePolicy={effectivePolicy}
+                  refreshKey={refreshKey}
+                  onReload={() => refreshWorkspace(project, true)}
+                  onNotify={setNotice}
+                  onError={setError}
+                  onOpenSettings={() => setApiDialog("video")}
+                  onOpenDoc={(path) => setTarget({ kind: "doc", path })}
+                />
+              )}
+              {target.kind === "episode" && !episodeDetail && (
+                <div className="empty-panel">
+                  <p className="muted">正在加载分集…</p>
+                </div>
+              )}
+
+              {target.kind === "shared" && (
+                <SharedAssetsView
+                  project={project}
+                  assets={sharedAssets}
+                  refreshKey={refreshKey}
+                />
+              )}
+
+              {target.kind === "tasks" && (
+                <TasksView
+                  project={project}
+                  records={allRecords}
+                  onReload={() => refreshWorkspace(project, true)}
+                  onPlay={(rec) => setGlobalPlayer(rec)}
+                />
+              )}
+
+              {target.kind === "doc" && (
+                <div className="studio-page doc-page">
+                  <header className="studio-page-header">
+                    <div>
+                      <h2>{target.path}</h2>
+                      <p className="muted">
+                        Markdown / JSON 原件 · 支持 SHA-256 冲突保护保存
+                      </p>
+                    </div>
+                    <div className="inline-actions">
+                      {docEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDocDraft(docSnapshot?.text ?? "");
+                              setDocEditing(false);
+                              setDocConflict(false);
+                            }}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="primary-button"
+                            disabled={!docSnapshot || docSnapshot.readonly}
+                            onClick={() => void saveCurrentDoc()}
+                          >
+                            保存
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!docSnapshot || docSnapshot.readonly}
+                          onClick={() => setDocEditing(true)}
+                        >
+                          编辑
+                        </button>
+                      )}
+                    </div>
+                  </header>
+                  {docConflict && (
+                    <div className="banner conflict" role="alert">
+                      <span>{ui.conflict}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDocEditing(false);
+                          setDocConflict(false);
+                          void refreshWorkspace(project, false);
+                        }}
+                      >
+                        重新读取磁盘版本
+                      </button>
+                    </div>
+                  )}
+                  {docSnapshot ? (
+                    docEditing || !target.path.endsWith(".md") ? (
+                      <textarea
+                        className="code-editor-area"
+                        value={docDraft}
+                        readOnly={!docEditing}
+                        onChange={(e) => setDocDraft(e.target.value)}
+                      />
+                    ) : (
+                      <div className="script-preview-box">
+                        <Preview text={docSnapshot.text} />
+                      </div>
+                    )
+                  ) : (
+                    <div className="empty-panel">
+                      <p className="muted">文件不存在或正在加载。</p>
+                    </div>
+                  )}
+                </div>
+              )}
             </main>
-          )}
-        </>
+          </div>
+        </div>
       )}
-      {showBatchDialog && project && snapshot && (
-        <BatchGenerateDialog
-          project={project}
-          document={path}
-          board={board}
-          generationSettings={generationSettings}
-          busy={busy}
-          onClose={() => setShowBatchDialog(false)}
-          onCreated={(message) => {
-            setNotice(message);
-            void refreshBatchJobs().catch((e) => setError(errorMessage(e)));
-          }}
-        />
-      )}
-      {showAudioBatchDialog && project && snapshot && (
-        <BatchAudioDialog
-          project={project}
-          document={path}
-          board={board}
-          busy={busy}
-          onClose={() => setShowAudioBatchDialog(false)}
-          onCreated={(message) => {
-            setNotice(message);
-            void refreshBatchJobs().catch((e) => setError(errorMessage(e)));
-          }}
-        />
-      )}
+
       {apiDialog === "video" && (
         <VideoApiDialog
-          projectModel={projectModel}
           busy={busy}
           onClose={() => setApiDialog(null)}
-          onSaved={(settings) => {
-            setGenerationSettings(settings);
-            setNotice(ui.generation.settingsSaved);
+          onSaved={(saved) => {
+            const migrated = migrateGenerationSettings(saved);
+            setGenerationSettings(migrated);
+            setEffectivePolicy(migrated.policy ?? DEFAULT_GENERATION_POLICY);
+            setNotice("视频 API 与生成策略已保存");
+            if (project) void refreshWorkspace(project, false);
           }}
         />
       )}
+
       {apiDialog === "audio" && (
         <AudioApiDialog
           busy={busy}
           onClose={() => setApiDialog(null)}
-          onSaved={() => setNotice(ui.audio.settingsSaved)}
+          onSaved={() => setNotice("音频 API 设置已保存")}
         />
       )}
-      {showFrameGallery && project && snapshot && (
-        <FirstFrameGalleryDialog
-          project={project}
-          document={path}
-          board={board}
-          refreshKey={refreshKey}
-          initialIndex={activeShot}
-          discardedShotIds={discardedShots}
-          onLocate={(index) => {
-            setShowFrameGallery(false);
-            if (index < 0 || index >= board.cards.length) return;
-            setActiveShot(index);
-            if (mode !== "board") {
-              pendingJump.current = board.cards[index].offset;
-              setMode("board");
-              return;
-            }
-            window.setTimeout(() => {
-              document
-                .getElementById(`shot-card-${index}`)
-                ?.scrollIntoView({ block: "start", behavior: "smooth" });
-            }, 50);
-          }}
-          onClose={() => setShowFrameGallery(false)}
-        />
-      )}
-      {showMergeDialog && project && snapshot && (
-        <MergeDialog
-          project={project}
-          document={path}
-          board={board}
-          busy={busy}
-          mergeRunning={episodeMergeRunning}
-          discardedShotIds={discardedShots}
-          onToggleDiscarded={(shotId, discarded) => {
-            void toggleDiscardedShot(shotId, discarded);
-          }}
-          onLocate={(shotId) => {
-            const index = board.cards.findIndex((card) => card.id === shotId);
-            setShowMergeDialog(false);
-            if (index < 0) return;
-            setActiveShot(index);
-            // 弹框关闭和故事板重绘后再滚动，避免只更新左侧导航高亮。
-            window.setTimeout(() => {
-              document
-                .getElementById(`shot-card-${index}`)
-                ?.scrollIntoView({ block: "start", behavior: "smooth" });
-            }, 50);
-          }}
-          onClose={() => setShowMergeDialog(false)}
-          onCreated={(message) => {
-            if (message) setNotice(message);
-            void refreshBatchJobs().catch((e) => setError(errorMessage(e)));
-          }}
-        />
-      )}
-      {(modal || candidates) && (
-        <div className="modal-backdrop">
+
+      {createOpen && (
+        <div className="modal-backdrop" onClick={() => !busy && setCreateOpen(false)}>
           <section
             className="modal"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="modal-title"
+            onClick={(e) => e.stopPropagation()}
           >
-            <h2 id="modal-title">
-              {candidates
-                ? ui.selectProject
-                : modal === "open"
-                  ? ui.open
-                  : modal === "project"
-                    ? ui.newTitle
-                    : ui.librarySetup}
-            </h2>
-            {candidates ? (
-              <>
-                <div className="candidate-list">
-                  {candidates.list.map((item) => (
-                    <button
-                      disabled={busy}
-                      key={item.path}
-                      onClick={() => void openPath(item.path, false)}
-                    >
-                      ▤ {item.name} <span>→</span>
-                    </button>
-                  ))}
-                </div>
-                <button
-                  disabled={busy}
-                  onClick={() => void openPath(candidates.root, false)}
-                >
-                  {ui.openThis}
-                </button>
-              </>
-            ) : (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void submitModal();
-                }}
-              >
-                {modal === "project" && (
-                  <label>
-                    {ui.name}
-                    <input
-                      autoFocus
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                      placeholder={ui.name}
-                      required
-                      disabled={busy}
-                    />
-                  </label>
-                )}
-                {(modal === "project" || modal === "libraries") && (
-                  <fieldset className="model-selector" disabled={busy}>
-                    <legend>{ui.videoModel}</legend>
-                    <div className="model-selector-grid">
-                      {PROJECT_VIDEO_MODELS.map((option) => {
-                        const checked =
-                          option.supported && videoModel === option.id;
-                        return (
-                          <label
-                            key={option.id}
-                            className={`model-option${checked ? " is-selected" : ""}${option.supported ? "" : " is-disabled"}`}
-                          >
-                            <input
-                              type="radio"
-                              name="project-video-model"
-                              value={option.id}
-                              checked={checked}
-                              disabled={busy || !option.supported}
-                              onChange={() => {
-                                if (option.supported) {
-                                  setVideoModel(
-                                    option.id as SupportedVideoModel,
-                                  );
-                                }
-                              }}
-                            />
-                            <div>
-                              <strong>{option.label}</strong>
-                              <small>{option.description}</small>
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <small className="model-selector-hint">
-                      {ui.videoModelHint}
-                    </small>
-                  </fieldset>
-                )}
-                {modal && (
-                  <>
-                    {modal !== "libraries" && (
-                      <>
-                        <label>
-                          {modal === "open" ? ui.directoryPath : ui.parent}
-                          <div className="directory-input">
-                            <input
-                              value={parent}
-                              onChange={(event) =>
-                                setParent(event.target.value)
-                              }
-                              disabled={busy}
-                              required
-                              placeholder={ui.choose}
-                            />
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                void run(async () => {
-                                  const chosen = await chooseDirectory();
-                                  if (chosen) setParent(chosen);
-                                })
-                              }
-                            >
-                              {ui.choose}
-                            </button>
-                          </div>
-                        </label>
-                        <p className="muted">
-                          {modal === "open" ? ui.pathHint : ui.createFolder}
-                          {modal === "project" && (
-                            <>
-                              <br />
-                              {ui.rememberProjectDirectories}
-                            </>
-                          )}
-                        </p>
-                      </>
-                    )}
-                    {modal !== "open" && (
-                      <>
-                        {modal === "libraries" && (
-                          <p className="muted">{ui.librarySetupExisting}</p>
-                        )}
-                        <label>
-                          {ui.characterDirectory}
-                          <div className="directory-input">
-                            <input
-                              value={characterDirectory}
-                              onChange={(event) =>
-                                setCharacterDirectory(event.target.value)
-                              }
-                              disabled={busy}
-                              placeholder={ui.choose}
-                            />
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                void run(async () => {
-                                  const chosen = await chooseDirectory();
-                                  if (chosen) setCharacterDirectory(chosen);
-                                })
-                              }
-                            >
-                              {ui.choose}
-                            </button>
-                          </div>
-                          <small>{ui.characterHint}</small>
-                        </label>
-                        <label>
-                          {ui.voiceDirectory}
-                          <div className="directory-input">
-                            <input
-                              value={voiceDirectory}
-                              aria-describedby={
-                                defaultVoiceDirectory
-                                  ? "default-voice-directory"
-                                  : undefined
-                              }
-                              onChange={(event) =>
-                                setVoiceDirectory(event.target.value)
-                              }
-                              disabled={busy}
-                              required
-                              placeholder={ui.choose}
-                            />
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                void run(async () => {
-                                  const chosen = await chooseDirectory();
-                                  if (chosen) setVoiceDirectory(chosen);
-                                })
-                              }
-                            >
-                              {ui.choose}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy || !voiceDirectory.trim()}
-                              onClick={() =>
-                                void run(async () => {
-                                  await api.openDirectory(
-                                    voiceDirectory.trim(),
-                                  );
-                                })
-                              }
-                            >
-                              {ui.openDirectory}
-                            </button>
-                          </div>
-                          <small>{ui.voiceHint}</small>
-                        </label>
-                        {defaultVoiceDirectory && (
-                          <div className="default-voice-directory">
-                            <small id="default-voice-directory">
-                              {ui.defaultVoiceDirectory}
-                              <span>{defaultVoiceDirectory}</span>
-                            </small>
-                            <button
-                              type="button"
-                              disabled={
-                                busy || voiceDirectory === defaultVoiceDirectory
-                              }
-                              onClick={() =>
-                                setVoiceDirectory(defaultVoiceDirectory)
-                              }
-                            >
-                              {ui.restoreDefaultVoiceDirectory}
-                            </button>
-                          </div>
-                        )}
-                        <p className="muted">{ui.libraryImportHint}</p>
-                      </>
-                    )}
-                  </>
-                )}
-                <div className="modal-actions">
+            <h2>创建新短剧项目（v2）</h2>
+            <p className="muted">
+              不再锁定视频模型；创建后自动生成 <code>AGENTS.md</code>、<code>原始剧本/</code>、<code>公共素材/</code> 与 <code>episodes/</code>。
+            </p>
+            <form onSubmit={(e) => void submitCreate(e)}>
+              <label>
+                项目名称
+                <input
+                  autoFocus
+                  required
+                  value={newName}
+                  placeholder="例如：殿前纪事"
+                  onChange={(e) => setNewName(e.target.value)}
+                />
+              </label>
+              <label>
+                父目录
+                <div className="directory-input">
+                  <input
+                    required
+                    value={newParent}
+                    placeholder="选择项目存放父目录"
+                    onChange={(e) => setNewParent(e.target.value)}
+                  />
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setModal(null);
-                      setPendingProject("");
-                    }}
-                  >
-                    {ui.cancel}
-                  </button>
-                  <button
-                    className="primary-button"
-                    disabled={
-                      busy ||
-                      (modal === "project" && !name.trim()) ||
-                      ((modal === "project" || modal === "open") &&
-                        !parent.trim()) ||
-                      ((modal === "project" || modal === "libraries") &&
-                        !voiceDirectory.trim())
+                    onClick={() =>
+                      void chooseDirectory().then((d) => d && setNewParent(d))
                     }
                   >
-                    {busy ? ui.busy : ui.confirm}
+                    选择
                   </button>
                 </div>
-              </form>
-            )}
-            {candidates && (
+              </label>
+              <label>
+                声音目录（可选，供 AGENTS.md 参考）
+                <div className="directory-input">
+                  <input
+                    value={newVoices}
+                    placeholder="留空则使用项目内配音目录"
+                    onChange={(e) => setNewVoices(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void chooseDirectory().then((d) => d && setNewVoices(d))
+                    }
+                  >
+                    选择
+                  </button>
+                </div>
+              </label>
+              <label>
+                角色目录（可选）
+                <div className="directory-input">
+                  <input
+                    value={newChars}
+                    placeholder="留空则在公共素材/角色/中生成"
+                    onChange={(e) => setNewChars(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void chooseDirectory().then((d) => d && setNewChars(d))
+                    }
+                  >
+                    选择
+                  </button>
+                </div>
+              </label>
               <div className="modal-actions">
-                <button disabled={busy} onClick={() => setCandidates(null)}>
-                  {ui.cancel}
+                <button type="button" onClick={() => setCreateOpen(false)}>
+                  取消
+                </button>
+                <button type="submit" className="primary-button" disabled={busy}>
+                  {busy ? "创建中…" : "创建项目"}
                 </button>
               </div>
-            )}
-            {error && (
-              <p className="warning-text" role="alert">
-                {error}
-              </p>
-            )}
+            </form>
           </section>
         </div>
       )}
-      {pendingRecentRemoval && (
-        <div className="modal-backdrop">
+
+      {newEpisodeOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !busy && setNewEpisodeOpen(false)}
+        >
           <section
-            className="modal confirmation-modal"
+            className="modal"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="remove-recent-title"
+            onClick={(e) => e.stopPropagation()}
           >
-            <h2 id="remove-recent-title">{ui.removeRecent}</h2>
-            <p>{ui.removeConfirm}</p>
-            <div className="confirmation-target">
-              <strong>{pendingRecentRemoval.name}</strong>
-              <small>
-                {pendingRecentRemoval.path.replace(/^\\\\\?\\/, "")}
-              </small>
+            <h2>新建分集目录</h2>
+            <p className="muted">
+              将在 <code>episodes/</code> 下创建独立目录及 <code>配音 / 素材 / 验收 / 音轨 / 制作 / 字幕</code> 子目录。
+            </p>
+            <form onSubmit={(e) => void submitNewEpisode(e)}>
+              <label>
+                集号
+                <input
+                  value={newEpId}
+                  placeholder="如 0001"
+                  onChange={(e) => setNewEpId(e.target.value)}
+                />
+              </label>
+              <label>
+                分集标题
+                <input
+                  autoFocus
+                  required
+                  value={newEpTitle}
+                  placeholder="例如：殿前归信"
+                  onChange={(e) => setNewEpTitle(e.target.value)}
+                />
+              </label>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setNewEpisodeOpen(false)}>
+                  取消
+                </button>
+                <button type="submit" className="primary-button" disabled={busy}>
+                  {busy ? "创建中…" : "创建分集"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {candidates && (
+        <div className="modal-backdrop" onClick={() => setCandidates(null)}>
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>选择要打开的项目</h2>
+            <div className="candidate-list">
+              {candidates.list.map((c) => (
+                <button
+                  key={c.path}
+                  type="button"
+                  onClick={() => void openPath(c.path, false)}
+                >
+                  {c.name}
+                </button>
+              ))}
             </div>
             <div className="modal-actions">
-              <button
-                autoFocus
-                disabled={busy}
-                onClick={() => setPendingRecentRemoval(null)}
-              >
-                {ui.cancel}
+              <button type="button" onClick={() => setCandidates(null)}>
+                取消
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {renameTarget && (
+        <div className="modal-backdrop" onClick={() => setRenameTarget(null)}>
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>重命名项目</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void api
+                  .renameRecent(
+                    renameTarget.item.path,
+                    renameTarget.name.trim(),
+                    renameTarget.renameFolder,
+                  )
+                  .then((prefs) => {
+                    setRecent(prefs.recent);
+                    setRenameTarget(null);
+                  })
+                  .catch((err) => setError(errorMessage(err)));
+              }}
+            >
+              <label>
+                新名称
+                <input
+                  autoFocus
+                  required
+                  value={renameTarget.name}
+                  onChange={(e) =>
+                    setRenameTarget({ ...renameTarget, name: e.target.value })
+                  }
+                />
+              </label>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={renameTarget.renameFolder}
+                  onChange={(e) =>
+                    setRenameTarget({
+                      ...renameTarget,
+                      renameFolder: e.target.checked,
+                    })
+                  }
+                />
+                同步修改文件夹名称
+              </label>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setRenameTarget(null)}>
+                  取消
+                </button>
+                <button type="submit" className="primary-button">
+                  保存
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {removeTarget && (
+        <div className="modal-backdrop" onClick={() => setRemoveTarget(null)}>
+          <section
+            className="modal confirmation-modal"
+            role="alertdialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>从列表移除</h2>
+            <p>
+              确定从最近项目列表移除「{removeTarget.name}」？不会删除磁盘目录。
+            </p>
+            <div className="modal-actions">
+              <button type="button" onClick={() => setRemoveTarget(null)}>
+                取消
               </button>
               <button
+                type="button"
                 className="danger-button"
-                disabled={busy}
-                onClick={() => {
-                  const target = pendingRecentRemoval;
-                  void run(async () => {
-                    const result = await api.removeRecent(target.path);
-                    setRecent(result.recent);
-                    setPendingRecentRemoval(null);
-                  });
-                }}
+                onClick={() =>
+                  void api
+                    .removeRecent(removeTarget.path)
+                    .then((prefs) => {
+                      setRecent(prefs.recent);
+                      setRemoveTarget(null);
+                    })
+                    .catch((err) => setError(errorMessage(err)))
+                }
               >
-                {ui.removeConfirmAction}
+                确认移除
               </button>
             </div>
           </section>
         </div>
       )}
-      {pendingRecentRename && (
-        <div className="modal-backdrop">
-          <section
-            className="modal confirmation-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rename-recent-title"
-          >
-            <h2 id="rename-recent-title">{ui.renameProject}</h2>
-            <label>
-              {ui.projectName}
-              <input
-                autoFocus
-                value={renameName}
-                onChange={(event) => setRenameName(event.target.value)}
-              />
-            </label>
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={renameFolder}
-                onChange={(event) => setRenameFolder(event.target.checked)}
-              />
-              {ui.renameFolderToo}
-            </label>
-            <div className="modal-actions">
-              <button
-                disabled={busy}
-                onClick={() => setPendingRecentRename(null)}
-              >
-                {ui.cancel}
-              </button>
-              <button
-                className="primary-button"
-                disabled={busy || !renameName.trim()}
-                onClick={() => {
-                  const target = pendingRecentRename;
-                  void run(async () => {
-                    const result = await api.renameRecent(
-                      target.path,
-                      renameName.trim(),
-                      renameFolder,
-                    );
-                    setRecent(result.recent);
-                    setPendingRecentRename(null);
-                  });
-                }}
-              >
-                {ui.confirm}
-              </button>
-            </div>
-          </section>
-        </div>
+
+      {globalPlayer && project && globalPlayer.localFile && (
+        <VideoPlayerModal
+          project={project}
+          document={globalPlayer.document}
+          reference={globalPlayer.localFile}
+          title={`${globalPlayer.shotId} · ${globalPlayer.resolution}`}
+          refreshKey={refreshKey}
+          generation={{
+            prompt: globalPlayer.prompt,
+            duration: globalPlayer.duration,
+            resolution: globalPlayer.resolution,
+            seed: globalPlayer.seed,
+            taskId: globalPlayer.taskId,
+            createdAt: globalPlayer.createdAt,
+          }}
+          onClose={() => setGlobalPlayer(null)}
+        />
       )}
-      {unsavedDialog}
     </div>
   );
 }

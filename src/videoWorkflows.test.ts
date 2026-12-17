@@ -92,7 +92,7 @@ describe("videoWorkflows", () => {
       resolutions: '["768p横(1376*768)"]',
       defaultSeed: "42",
     };
-    expect(migrateApiProfile(custom)).toEqual(custom);
+    expect(migrateApiProfile(custom)).toMatchObject(custom);
   });
 
   it.each([
@@ -293,7 +293,7 @@ describe("videoWorkflows", () => {
 
     const xyqH3 = xiaoyunqueApiProfile(
       "xyq-h3",
-      XIAOYUNQUE_PRESETS[0],
+      XIAOYUNQUE_PRESETS.find((p) => p.model === "MiniMax-H3")!,
       "p-xyq",
       "https://xyq.jianying.com",
     );

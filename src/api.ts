@@ -1,179 +1,125 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
-  BatchAdvanceResult,
-  BatchJob,
-  AudioRecord,
   AudioSettings,
   Candidate,
-  CreateBatchJobInput,
-  MergeEpisodeInput,
   DocumentEntry,
-  GenerationInput,
+  EpisodeDetail,
+  EpisodeManifest,
+  EpisodeSummary,
+  GenerationPolicyOverride,
   GenerationRecord,
-  GenerationVideoSource,
   GenerationSettings,
+  ManualSubmitPayload,
   Media,
-  FrameVersion,
+  MergeEpisodeResult,
+  ModelCatalog,
   Project,
-  Recent,
+  ProjectMeta,
+  PublicPreferences,
+  SharedAssetFile,
+  ShotPatch,
   Snapshot,
-  SupportedVideoModel,
+  SubmitVideoResult,
 } from "./types";
 import { ui } from "./i18n";
+
 export const desktop = isTauri();
+
 export const api = {
   inspect: (path: string) => invoke<Candidate[]>("inspect_directory", { path }),
-  open: (
-    path: string,
-    characterDirectory?: string,
-    voiceDirectory?: string,
-    videoModel?: SupportedVideoModel,
-  ) =>
-    invoke<Project>("open_project", {
-      path,
-      characterDirectory,
-      voiceDirectory,
-      videoModel,
-    }),
+  open: (path: string) => invoke<Project>("open_project", { path }),
   close: (handle: string) => invoke<void>("close_project", { handle }),
   create: (
     parent: string,
     name: string,
-    characterDirectory: string | undefined,
-    voiceDirectory: string,
-    videoModel?: SupportedVideoModel,
+    characterDirectory?: string,
+    voiceDirectory?: string,
   ) =>
     invoke<Project>("create_project", {
       parent,
       name,
-      characterDirectory,
-      voiceDirectory,
-      videoModel,
+      characterDirectory: characterDirectory?.trim() || null,
+      voiceDirectory: voiceDirectory?.trim() || null,
     }),
   scan: (handle: string) =>
     invoke<{ documents: DocumentEntry[]; warnings: string[] }>("scan_project", {
       handle,
     }),
+  fingerprint: (handle: string) =>
+    invoke<string>("project_fingerprint", { handle }),
+  sharedAssets: (handle: string) =>
+    invoke<SharedAssetFile[]>("list_shared_assets", { handle }),
+  updateProjectPolicy: (
+    handle: string,
+    policy: GenerationPolicyOverride | null,
+  ) => invoke<ProjectMeta>("update_project_policy", { handle, policy }),
   read: (handle: string, path: string) =>
     invoke<Snapshot>("read_document", { handle, path }),
-  assetIndex: (handle: string) =>
-    invoke<string | null>("read_asset_index", { handle }),
   save: (handle: string, path: string, text: string, expectedHash: string) =>
     invoke<Snapshot>("save_document", { handle, path, text, expectedHash }),
-  listDiscardedShots: (handle: string, document: string) =>
-    invoke<string[]>("list_discarded_shots", { handle, document }),
-  setShotDiscarded: (
+
+  listEpisodes: (handle: string) =>
+    invoke<EpisodeSummary[]>("list_episodes", { handle }),
+  initEpisode: (handle: string, episodeId: string, title: string) =>
+    invoke<EpisodeDetail>("init_episode", { handle, episodeId, title }),
+  loadEpisode: (handle: string, episode: string) =>
+    invoke<EpisodeDetail>("load_episode", { handle, episode }),
+  saveManifest: (handle: string, episode: string, manifest: EpisodeManifest) =>
+    invoke<EpisodeManifest>("save_manifest", { handle, episode, manifest }),
+  setEpisodeApproval: (
     handle: string,
-    document: string,
-    shotId: string,
-    discarded: boolean,
+    episode: string,
+    gate: "script" | "upscale",
+    approved: boolean,
+    note?: string,
   ) =>
-    invoke<string[]>("set_shot_discarded", {
+    invoke<EpisodeManifest>("set_episode_approval", {
       handle,
-      document,
-      shotId,
-      discarded,
+      episode,
+      gate,
+      approved,
+      note: note ?? "",
     }),
+  upsertShot: (
+    handle: string,
+    episode: string,
+    shotId: string,
+    patch: ShotPatch,
+  ) => invoke<EpisodeManifest>("upsert_shot", { handle, episode, shotId, patch }),
+  deleteShot: (handle: string, episode: string, shotId: string) =>
+    invoke<EpisodeManifest>("delete_shot", { handle, episode, shotId }),
+  mergeEpisode: (
+    handle: string,
+    episode: string,
+    videos?: string[],
+    note?: string,
+  ) =>
+    invoke<MergeEpisodeResult>("merge_episode_v2", {
+      handle,
+      episode,
+      videos: videos ?? null,
+      note: note ?? "",
+    }),
+  extractContactSheet: (
+    handle: string,
+    episode: string,
+    video: string,
+    cols = 3,
+    rows = 2,
+  ) =>
+    invoke<string>("extract_contact_sheet", {
+      handle,
+      episode,
+      video,
+      cols,
+      rows,
+    }),
+
   media: (handle: string, document: string, reference: string) =>
     invoke<Media>("resolve_media", { handle, document, reference }),
-  placeDocumentMedia: (
-    handle: string,
-    document: string,
-    reference: string,
-    source: string,
-  ) =>
-    invoke<Media>("place_document_media", {
-      handle,
-      document,
-      reference,
-      source,
-    }),
-  replaceFrameImage: (
-    handle: string, document: string, shotId: string, reference: string, source: string,
-  ) => invoke<Media>("replace_frame_image", { handle, document, shotId, reference, source }),
-  frameImageHistory: (
-    handle: string, document: string, shotId: string, reference: string,
-  ) => invoke<FrameVersion[]>("frame_image_history", { handle, document, shotId, reference }),
-  restoreFrameImage: (
-    handle: string, document: string, shotId: string, reference: string, versionId: string,
-  ) => invoke<Media>("restore_frame_image", { handle, document, shotId, reference, versionId }),
   openMedia: (handle: string, document: string, reference: string) =>
     invoke<void>("open_media", { handle, document, reference }),
-  preferences: () =>
-    invoke<{
-      recent: Recent[];
-      previewVisible?: boolean;
-      newProjectDirectories?: {
-        parent: string;
-        characterDirectory: string | null;
-        voiceDirectory: string;
-      } | null;
-    }>("get_preferences"),
-  removeRecent: (path: string) =>
-    invoke<{ recent: Recent[] }>("remove_recent", { path }),
-  renameRecent: (path: string, name: string, renameFolder: boolean) =>
-    invoke<{ recent: Recent[] }>("rename_recent", {
-      path,
-      name,
-      renameFolder,
-    }),
-  defaultVoiceDirectory: () => invoke<string>("default_voice_directory"),
-  openDirectory: (path: string) => invoke<void>("open_directory", { path }),
-  openInTerminal: (path: string) => invoke<void>("open_in_terminal", { path }),
-  setPreview: (visible: boolean) =>
-    invoke<void>("set_preview_visible", { visible }),
-  generationSettings: () =>
-    invoke<GenerationSettings>("get_generation_settings"),
-  generationAuthorization: (providerId: string) =>
-    invoke<string>("get_generation_authorization", { providerId }),
-  checkProviderBalance: (providerId: string) =>
-    invoke<{ balance: string; platform: string }>("check_provider_balance", {
-      providerId,
-    }),
-  setGenerationSettings: (
-    configuration: GenerationSettings,
-    authorizations: Record<string, string>,
-  ) =>
-    invoke<GenerationSettings>("set_generation_settings", {
-      configuration,
-      authorizations,
-    }),
-  audioSettings: () => invoke<AudioSettings>("get_audio_settings"),
-  audioAuthorization: (profileId: string) =>
-    invoke<string>("get_audio_authorization", { profileId }),
-  setAudioSettings: (
-    configuration: AudioSettings,
-    authorizations: Record<string, string>,
-  ) =>
-    invoke<AudioSettings>("set_audio_settings", {
-      configuration,
-      authorizations,
-    }),
-  pollAudio: (handle: string, taskId: string) =>
-    invoke<AudioRecord>("poll_audio", { handle, taskId }),
-  submitGeneration: (handle: string, profileId: string, input: GenerationInput) =>
-    invoke<GenerationRecord>("submit_generation", { handle, profileId, input }),
-  pollGeneration: (handle: string, taskId: string) =>
-    invoke<GenerationRecord>("poll_generation", { handle, taskId }),
-  generationHistory: (handle: string, document: string, shotId: string) =>
-    invoke<GenerationRecord[]>("generation_history", {
-      handle,
-      document,
-      shotId,
-    }),
-  generationVideoSources: (handle: string, document: string, shotId: string) =>
-    invoke<GenerationVideoSource[]>("generation_video_sources", {
-      handle,
-      document,
-      shotId,
-    }),
-  deleteGeneration: (
-    handle: string,
-    document: string,
-    shotId: string,
-    taskId: string,
-  ) => invoke<void>("delete_generation", { handle, document, shotId, taskId }),
   importGenerationMedia: (
     handle: string,
     document: string,
@@ -208,7 +154,14 @@ export const api = {
     reference: string,
     time: number,
     destination: string,
-  ) => invoke<void>("export_video_frame", { handle, document, reference, time, destination }),
+  ) =>
+    invoke<void>("export_video_frame", {
+      handle,
+      document,
+      reference,
+      time,
+      destination,
+    }),
   exportVideoTailFrame: (
     handle: string,
     document: string,
@@ -223,27 +176,75 @@ export const api = {
       end,
       destination,
     }),
-  createBatchJob: (handle: string, input: CreateBatchJobInput) =>
-    invoke<BatchJob>("create_batch_job", { handle, input }),
-  mergeEpisode: (handle: string, input: MergeEpisodeInput) =>
-    invoke<BatchJob>("merge_episode", { handle, input }),
-  listBatchJobs: (handle: string) =>
-    invoke<BatchJob[]>("list_batch_jobs", { handle }),
-  getBatchJob: (handle: string, jobId: string) =>
-    invoke<BatchJob>("get_batch_job", { handle, jobId }),
-  cancelBatchJob: (handle: string, jobId: string) =>
-    invoke<BatchJob>("cancel_batch_job", { handle, jobId }),
-  cancelBatchJobItem: (handle: string, itemId: string) =>
-    invoke<BatchJob>("cancel_batch_job_item", { handle, itemId }),
-  syncBatchJobs: (handle: string) =>
-    invoke<BatchJob[]>("sync_batch_jobs", { handle }),
-  markBatchVideoApplied: (handle: string, itemId: string, localFile: string) =>
-    invoke<void>("mark_batch_video_applied", { handle, itemId, localFile }),
-  advanceBatchJobs: (handle: string) =>
-    invoke<BatchAdvanceResult>("advance_batch_jobs", { handle }),
-  advanceAudioJobs: (handle: string) =>
-    invoke<BatchAdvanceResult>("advance_audio_jobs", { handle }),
+
+  preferences: () => invoke<PublicPreferences>("get_preferences"),
+  removeRecent: (path: string) =>
+    invoke<PublicPreferences>("remove_recent", { path }),
+  renameRecent: (path: string, name: string, renameFolder: boolean) =>
+    invoke<PublicPreferences>("rename_recent", { path, name, renameFolder }),
+  defaultVoiceDirectory: () => invoke<string>("default_voice_directory"),
+  cliExecutablePath: () => invoke<string | null>("cli_executable_path"),
+  openDirectory: (path: string) => invoke<void>("open_directory", { path }),
+  openInTerminal: (path: string) => invoke<void>("open_in_terminal", { path }),
+
+  generationSettings: () =>
+    invoke<GenerationSettings>("get_generation_settings"),
+  modelCatalog: (handle?: string) =>
+    invoke<ModelCatalog>("get_model_catalog", { handle: handle ?? null }),
+  generationAuthorization: (providerId: string) =>
+    invoke<string>("get_generation_authorization", { providerId }),
+  checkProviderBalance: (providerId: string) =>
+    invoke<{ balance: string; platform: string }>("check_provider_balance", {
+      providerId,
+    }),
+  setGenerationSettings: (
+    configuration: GenerationSettings,
+    authorizations: Record<string, string>,
+  ) =>
+    invoke<GenerationSettings>("set_generation_settings", {
+      configuration,
+      authorizations,
+    }),
+  audioSettings: () => invoke<AudioSettings>("get_audio_settings"),
+  audioAuthorization: (profileId: string) =>
+    invoke<string>("get_audio_authorization", { profileId }),
+  setAudioSettings: (
+    configuration: AudioSettings,
+    authorizations: Record<string, string>,
+  ) =>
+    invoke<AudioSettings>("set_audio_settings", {
+      configuration,
+      authorizations,
+    }),
+
+  submitGeneration: (handle: string, payload: ManualSubmitPayload) =>
+    invoke<SubmitVideoResult>("submit_generation", { handle, payload }),
+  pollGeneration: (handle: string, taskId: string) =>
+    invoke<GenerationRecord>("poll_generation", { handle, taskId }),
+  pollAllActive: (handle: string, episode?: string) =>
+    invoke<GenerationRecord[]>("poll_all_active", {
+      handle,
+      episode: episode ?? null,
+    }),
+  generationHistory: (handle: string, document: string, shotId: string) =>
+    invoke<GenerationRecord[]>("generation_history", {
+      handle,
+      document,
+      shotId,
+    }),
+  listEpisodeGenerations: (handle: string, episode: string) =>
+    invoke<GenerationRecord[]>("list_episode_generations", { handle, episode }),
+  listAllGenerations: (handle: string, limit = 200) =>
+    invoke<GenerationRecord[]>("list_all_generations", { handle, limit }),
+  deleteGeneration: (
+    handle: string,
+    document: string,
+    shotId: string,
+    taskId: string,
+  ) =>
+    invoke<void>("delete_generation", { handle, document, shotId, taskId }),
 };
+
 export async function chooseDirectory(): Promise<string | null> {
   if (!desktop) return null;
   const path = await open({
@@ -253,6 +254,7 @@ export async function chooseDirectory(): Promise<string | null> {
   });
   return typeof path === "string" ? path : null;
 }
+
 export async function chooseMedia(
   kind: "image" | "audio",
 ): Promise<string | null> {
@@ -269,6 +271,7 @@ export async function chooseMedia(
   });
   return typeof path === "string" ? path : null;
 }
+
 export async function chooseFrameExport(
   defaultName: string,
   title = ui.generation.exportFrame,
@@ -280,6 +283,7 @@ export async function chooseFrameExport(
     filters: [{ name: "PNG", extensions: ["png"] }],
   });
 }
+
 export function errorMessage(error: unknown): string {
   if (error && typeof error === "object" && "message" in error)
     return String(error.message);

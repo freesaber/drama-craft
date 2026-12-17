@@ -56,7 +56,7 @@ export const ui = {
     voice: "绑定音色",
   },
   brand: "剧匠",
-  workbench: "本地短剧工作台",
+  workbench: "智能体短剧审片台",
   local: "本地优先",
   p0: "P0 · 故事板工作台",
   create: "创建项目",
@@ -119,7 +119,7 @@ export const ui = {
   librarySetup: "配置角色与声音",
   librarySetupExisting: "导入这个项目之前，请先配置项目素材库。",
   characterDirectory: "角色目录（可选）",
-  voiceDirectory: "声音目录（必选）",
+  voiceDirectory: "声音目录（可选）",
   characterHint:
     "指定后，生成短剧剧本会读取目录内的文件名作为角色名；请用角色名命名角色文件。不选择时，角色图可在每一集中独立生成。",
   voiceHint:
@@ -141,7 +141,7 @@ export const ui = {
     "磁盘文件已改变。编辑内容已保留；请复制内容备份，或重新读取磁盘版本。",
   reload: "重新读取磁盘版本",
   externalReloaded: "已读取外部修改",
-  missing: "文件缺失",
+  missing: "未在本机",
   available: "文件存在",
   openFile: "用系统应用打开",
   decodeError: "客户端无法预览此格式，可用系统应用打开。",

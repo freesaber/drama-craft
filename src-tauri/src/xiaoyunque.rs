@@ -158,17 +158,21 @@ pub fn validate_input(
     if prompt.trim().is_empty() || prompt.chars().count() > 25_000 {
         return Err(AppError::new("input", "视频提示词须为 1—25000 个字符"));
     }
-    if !(1..=45).contains(&duration) {
+    if !(1..=120).contains(&duration) {
         return Err(AppError::new(
             "input",
-            "小云雀视频时长须为 1—45 秒之间的整数",
+            "小云雀视频时长须为 1—120 秒之间的整数",
         ));
     }
     let (resolution, ratio) = crate::settings::parse_xiaoyunque_resolution(resolved_resolution)?;
-    if resolution == "1080p" && !trimmed_model.eq_ignore_ascii_case("seedance2.0_vision") {
+    let seedance20_no_1080p = matches!(
+        trimmed_model.to_ascii_lowercase().as_str(),
+        "seedance2.0_fast_vision" | "seedance_2.0_mini" | "seedance_2.0_mini_lite"
+    );
+    if resolution == "1080p" && seedance20_no_1080p {
         return Err(AppError::new(
             "input",
-            format!("小云雀 1080p 分辨率目前仅支持 seedance2.0_vision 模型（当前模型：{trimmed_model}）"),
+            format!("小云雀 {trimmed_model} 不支持 1080p 分辨率，请改用 480p 或 720p"),
         ));
     }
     let use_first_frame = task_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("first_frame"));
@@ -653,7 +657,7 @@ mod tests {
         let imgs = |n: usize| (0..n).map(|i| format!("img{i}.png")).collect::<Vec<_>>();
         let auds = |n: usize| (0..n).map(|i| format!("aud{i}.wav")).collect::<Vec<_>>();
 
-        // 1080p allowed ONLY for seedance2.0_vision
+        // 1080p blocked only for known Seedance 2.0 non-vision variants; newer models pass through.
         assert!(validate_input(
             "seedance2.0_vision",
             "提示词",
@@ -665,7 +669,17 @@ mod tests {
         )
         .is_ok());
         assert!(validate_input(
-            "Seedance_2.5",
+            "Seedance_2.6",
+            "提示词",
+            30,
+            "1080p横(16:9)",
+            &imgs(1),
+            &[],
+            None
+        )
+        .is_ok());
+        assert!(validate_input(
+            "Seedance_2.0_mini",
             "提示词",
             10,
             "1080p横(16:9)",

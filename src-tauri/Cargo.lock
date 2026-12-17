@@ -871,10 +871,11 @@ dependencies = [
 
 [[package]]
 name = "drama-craft"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "dirs",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
@@ -885,6 +886,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tempfile",
+ "tokio",
  "uuid",
  "walkdir",
 ]

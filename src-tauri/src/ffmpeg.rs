@@ -331,6 +331,121 @@ pub fn concat_videos(root: &Path, document: &str, references: &[String]) -> Resu
     Ok(filename)
 }
 
+/// Concatenate episode videos directly into `<episode_dir>/<output_filename>`.
+pub fn concat_episode_videos(
+    root: &Path,
+    document: &str,
+    references: &[String],
+    output_filename: &str,
+) -> Result<String> {
+    if references.is_empty() {
+        return Err(AppError::new("input", "请至少选择一个分镜视频"));
+    }
+    storage::validate_name(output_filename)?;
+    let mut sources = Vec::with_capacity(references.len());
+    for reference in references {
+        sources.push(resolve_project_video(root, document, reference)?);
+    }
+    let doc = storage::document_path(root, document, true)?;
+    let parent = doc
+        .parent()
+        .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
+    let destination = parent.join(output_filename);
+    let mut clips = Vec::with_capacity(sources.len());
+    for path in &sources {
+        clips.push(probe_clip(path)?);
+    }
+    let width = even_dim(clips.iter().map(|clip| clip.width).max().unwrap_or(0));
+    let height = even_dim(clips.iter().map(|clip| clip.height).max().unwrap_or(0));
+    if width < 2 || height < 2 {
+        return Err(AppError::new("media", "无法读取视频尺寸"));
+    }
+    let fps = clips
+        .first()
+        .map(|clip| clip.fps.clone())
+        .unwrap_or_else(|| "24".into());
+    let timestamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let temp = parent.join(format!(".~dc-merge-{timestamp}.mp4"));
+    if let Err(error) = run_concat_filter(&sources, &clips, width, height, &fps, &temp) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if !temp.is_file() {
+        return Err(AppError::new("ffmpeg", "合并未写出文件"));
+    }
+    storage::replace_file_from(&destination, &temp)?;
+    let _ = fs::remove_file(&temp);
+    Ok(output_filename.to_owned())
+}
+
+/// Extract evenly-spaced frames into a single tiled PNG contact sheet inside `<episode_dir>/验收/`.
+pub fn extract_contact_sheet(
+    root: &Path,
+    document: &str,
+    reference: &str,
+    cols: u32,
+    rows: u32,
+    output_rel: Option<&str>,
+) -> Result<String> {
+    let cols = cols.clamp(1, 6);
+    let rows = rows.clamp(1, 6);
+    let total = cols * rows;
+    let source = resolve_project_video(root, document, reference)?;
+    let duration = probe_duration(&source)?.max(0.1);
+    let doc = storage::document_path(root, document, true)?;
+    let doc_parent = doc
+        .parent()
+        .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
+    let stem = source
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or("clip");
+    let default_rel = format!("验收/{stem}_grid.png");
+    let rel_str = output_rel
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_rel);
+    let rel = Path::new(rel_str);
+    if rel.as_os_str().is_empty() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(AppError::new("path", "输出路径必须是分集目录内的相对路径"));
+    }
+    for part in rel.components() {
+        storage::validate_name(&part.as_os_str().to_string_lossy())?;
+    }
+    let destination = doc_parent.join(rel);
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+        if !fs::canonicalize(parent)?.starts_with(root) {
+            return Err(AppError::new("path", "输出路径超出项目目录"));
+        }
+    }
+    let fps_value = (total as f64 / duration).max(0.05);
+    let filter = format!("fps={fps_value:.4},scale=480:-2,tile={cols}x{rows}");
+    let temp = tempfile::tempdir_in(destination.parent().unwrap_or(doc_parent))?;
+    let output = temp.path().join("grid.png");
+    run(
+        &ffmpeg_binary()?,
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            path_arg(&source)?,
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            path_arg(&output)?,
+        ],
+    )?;
+    if !output.is_file() {
+        return Err(AppError::new("ffmpeg", "未能生成关键帧联系表"));
+    }
+    storage::replace_file_from(&destination, &output)?;
+    Ok(rel_str.replace('\\', "/"))
+}
+
 #[derive(Clone, Debug)]
 struct ClipInfo {
     width: i64,

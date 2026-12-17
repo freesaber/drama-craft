@@ -1,12 +1,25 @@
 import type {
   ApiPlatformType,
   ApiProfile,
+  GenerationPolicy,
   GenerationProviderBinding,
   GenerationSettings,
   PlatformAccount,
   ProjectVideoModel,
   SupportedVideoModel,
 } from "./types";
+
+export const DEFAULT_GENERATION_POLICY: GenerationPolicy = {
+  primaryRouteId: "",
+  fallbackRouteIds: [],
+  draftResolution: "480p横(16:9)",
+  finalResolution: "1080p横(16:9)",
+  maxDraftAttempts: 3,
+  maxFinalAttempts: 2,
+  maxEpisodeJobs: 60,
+  requireScriptApproval: true,
+  requireUpscaleApproval: true,
+};
 
 export const PROJECT_VIDEO_MODELS: {
   id: ProjectVideoModel;
@@ -197,10 +210,11 @@ export const HAPPYWAN_MODEL_OPTIONS = [
 ] as const;
 
 export const XIAOYUNQUE_MODEL_OPTIONS = [
+  "Seedance_2.6",
+  "Seedance_2.5",
   "MiniMax-H3",
   "MiniMax-H3-Max",
   "wan3.0",
-  "Seedance_2.5",
   "seedance2.0_vision",
   "seedance2.0_fast_vision",
   "Seedance_2.0_mini",
@@ -484,6 +498,13 @@ export type QianwenPreset = (typeof QIANWEN_PRESETS)[number];
 
 /** 小云雀平台沉浸式短片模型预设 */
 export const XIAOYUNQUE_PRESETS = [
+  {
+    id: "xyq_seedance_26",
+    label: "Seedance_2.6（新版本 · 可自由改名）",
+    model: "Seedance_2.6",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_1080P_RESOLUTIONS,
+  },
   {
     id: "xyq_minimax_h3",
     label: "MiniMax-H3（VIP）",
@@ -1023,9 +1044,11 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
   let resolutions = String(raw.resolutions ?? "");
   let defaultSeed = String(raw.defaultSeed ?? "");
   const model = String(raw.model ?? "").trim();
-  const modelFamilies = rawFamilies.length
-    ? [...new Set(rawFamilies)]
-    : inferDefaultFamiliesForProfile(type, model);
+  const modelFamilies = [...new Set(rawFamilies)];
+  const notes = typeof raw.notes === "string" ? raw.notes : "";
+  const tags = Array.isArray(raw.tags)
+    ? (raw.tags as unknown[]).map((t) => String(t).trim()).filter(Boolean)
+    : [];
 
   if (type === "autodl") {
     if (!queryUrl && submitUrl) {
@@ -1059,6 +1082,8 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
       watermark: false,
       promptExtend: false,
       hasAuthorization: Boolean(raw.hasAuthorization),
+      notes,
+      tags,
     };
   }
   if (type === "xiaoyunque") {
@@ -1078,6 +1103,8 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
       watermark: false,
       promptExtend: false,
       hasAuthorization: Boolean(raw.hasAuthorization),
+      notes,
+      tags,
     };
   }
   return {
@@ -1096,6 +1123,8 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
     watermark: Boolean(raw.watermark),
     promptExtend: Boolean(raw.promptExtend),
     hasAuthorization: Boolean(raw.hasAuthorization),
+    notes,
+    tags,
   };
 }
 
@@ -1121,6 +1150,57 @@ export function migratePlatformAccount(
   };
 }
 
+export function migrateGenerationPolicy(raw: unknown): GenerationPolicy {
+  const data = (raw ?? {}) as Partial<GenerationPolicy>;
+  const clamp = (value: unknown, fallback: number, min: number, max: number) => {
+    const n = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
+  return {
+    primaryRouteId:
+      typeof data.primaryRouteId === "string" ? data.primaryRouteId.trim() : "",
+    fallbackRouteIds: Array.isArray(data.fallbackRouteIds)
+      ? data.fallbackRouteIds
+          .map((item) => String(item).trim())
+          .filter(Boolean)
+      : [],
+    draftResolution:
+      typeof data.draftResolution === "string" && data.draftResolution.trim()
+        ? data.draftResolution.trim()
+        : DEFAULT_GENERATION_POLICY.draftResolution,
+    finalResolution:
+      typeof data.finalResolution === "string" && data.finalResolution.trim()
+        ? data.finalResolution.trim()
+        : DEFAULT_GENERATION_POLICY.finalResolution,
+    maxDraftAttempts: clamp(
+      data.maxDraftAttempts,
+      DEFAULT_GENERATION_POLICY.maxDraftAttempts,
+      1,
+      50,
+    ),
+    maxFinalAttempts: clamp(
+      data.maxFinalAttempts,
+      DEFAULT_GENERATION_POLICY.maxFinalAttempts,
+      1,
+      50,
+    ),
+    maxEpisodeJobs: clamp(
+      data.maxEpisodeJobs,
+      DEFAULT_GENERATION_POLICY.maxEpisodeJobs,
+      1,
+      1000,
+    ),
+    requireScriptApproval:
+      data.requireScriptApproval === undefined
+        ? true
+        : Boolean(data.requireScriptApproval),
+    requireUpscaleApproval:
+      data.requireUpscaleApproval === undefined
+        ? true
+        : Boolean(data.requireUpscaleApproval),
+  };
+}
+
 export function migrateGenerationSettings(raw: unknown): GenerationSettings {
   const data = (raw ?? {}) as {
     schemaVersion?: number;
@@ -1129,6 +1209,7 @@ export function migrateGenerationSettings(raw: unknown): GenerationSettings {
     activeProfileId?: string;
     activeProfileIds?: Record<string, string>;
     defaultResolution?: string;
+    policy?: unknown;
   };
   const providers = (data.providers ?? []).map(migratePlatformAccount);
   const profiles = (data.profiles ?? []).map(migrateApiProfile);
@@ -1159,5 +1240,6 @@ export function migrateGenerationSettings(raw: unknown): GenerationSettings {
     activeProfileIds,
     defaultResolution:
       data.defaultResolution?.trim() || options.defaultResolution,
+    policy: migrateGenerationPolicy(data.policy),
   };
 }

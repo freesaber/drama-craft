@@ -116,6 +116,12 @@ pub struct GenerationRecord {
     pub created_at: String,
     pub updated_at: String,
     pub provider: Option<ProviderBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 pub(crate) fn open_database(root: &Path) -> Result<Connection> {
@@ -126,6 +132,7 @@ pub(crate) fn open_database(root: &Path) -> Result<Connection> {
     connection
         .execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA busy_timeout=5000;
              CREATE TABLE IF NOT EXISTS generations (
                task_id TEXT PRIMARY KEY,
                document TEXT NOT NULL,
@@ -239,6 +246,7 @@ pub(crate) fn open_database(root: &Path) -> Result<Connection> {
         "ALTER TABLE generation_providers ADD COLUMN remote_context TEXT",
         [],
     );
+    let _ = connection.execute("ALTER TABLE generations ADD COLUMN tier TEXT", []);
     Ok(connection)
 }
 
@@ -264,14 +272,87 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GenerationRecord> {
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
         provider: read_binding(row, 15)?,
+        tier: row.get(17)?,
+        platform: row.get(18)?,
+        model: row.get(19)?,
     })
 }
 
 const RECORD_SELECT: &str =
     "SELECT g.task_id, g.document, g.shot_id, g.status, g.prompt, g.duration, g.resolution,
             g.seed, g.image_refs, g.audio_refs, g.remote_url, g.local_file, g.error,
-            g.created_at, g.updated_at, p.profile_id, p.base_url
+            g.created_at, g.updated_at, p.profile_id, p.base_url, g.tier, p.platform, p.model
        FROM generations AS g LEFT JOIN generation_providers AS p ON g.task_id = p.task_id";
+
+pub fn task_provider_full(
+    root: &Path,
+    task_id: &str,
+) -> Result<Option<(String, String, Option<String>)>> {
+    use rusqlite::OptionalExtension;
+    database(root)?
+        .query_row(
+            "SELECT profile_id, base_url, provider_id FROM generation_providers WHERE task_id = ?1",
+            [task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| AppError::new("database", e.to_string()))
+}
+
+pub fn is_terminal_status(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "completed"
+            | "success"
+            | "succeeded"
+            | "failed"
+            | "error"
+            | "cancelled"
+            | "canceled"
+            | "unknown"
+            | "download_failed"
+    )
+}
+
+pub fn get_record(root: &Path, task_id: &str) -> Result<GenerationRecord> {
+    get(root, task_id)
+}
+
+pub fn list_by_document(root: &Path, document: &str) -> Result<Vec<GenerationRecord>> {
+    if !root.join(".drama-craft").join(DATABASE_NAME).exists() {
+        return Ok(Vec::new());
+    }
+    let connection = database(root)?;
+    let mut statement = connection
+        .prepare(&format!(
+            "{RECORD_SELECT} WHERE g.document = ?1 ORDER BY g.created_at DESC"
+        ))
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    let records = statement
+        .query_map(params![document], row)
+        .map_err(|e| AppError::new("database", e.to_string()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    Ok(records)
+}
+
+pub fn list_all(root: &Path, limit: usize) -> Result<Vec<GenerationRecord>> {
+    if !root.join(".drama-craft").join(DATABASE_NAME).exists() {
+        return Ok(Vec::new());
+    }
+    let connection = database(root)?;
+    let mut statement = connection
+        .prepare(&format!(
+            "{RECORD_SELECT} ORDER BY g.created_at DESC LIMIT ?1"
+        ))
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    let records = statement
+        .query_map(params![limit.clamp(1, 1000) as i64], row)
+        .map_err(|e| AppError::new("database", e.to_string()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    Ok(records)
+}
 
 pub fn task_provider(root: &Path, task_id: &str) -> Result<Option<(String, String)>> {
     use rusqlite::OptionalExtension;
@@ -409,15 +490,27 @@ pub fn delete(root: &Path, document: &str, shot_id: &str, task_id: &str) -> Resu
     }
     let mut video = None;
     if let Some(reference) = record.local_file.as_deref() {
-        // Downloads are stored beside the episode using a single generated filename.
-        // Do not accept arbitrary paths from a tampered database.
         let relative = Path::new(reference);
-        if relative.components().count() != 1
-            || !matches!(relative.components().next(), Some(Component::Normal(_)))
-        {
-            return Err(AppError::new("path", "只能删除文档旁的生成视频"));
+        let parts: Vec<String> = relative
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(v) => Some(v.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        let valid_shape = relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+            && (parts.len() == 1 || (parts.len() == 2 && parts[0] == "制作"));
+        if !valid_shape {
+            return Err(AppError::new(
+                "path",
+                "只能删除文档旁或 制作/ 目录内的生成视频",
+            ));
         }
-        storage::validate_name(reference)?;
+        for part in &parts {
+            storage::validate_name(part)?;
+        }
         if !relative
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
@@ -443,6 +536,12 @@ pub fn delete(root: &Path, document: &str, shot_id: &str, task_id: &str) -> Resu
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
+        }
+        if crate::episodes::is_video_referenced_in_manifest(root, document, reference) {
+            return Err(AppError::new(
+                "media",
+                "视频仍在分集 manifest.json 中被选中，请先切换版本后再删除",
+            ));
         }
         let scan = storage::scan(root)?;
         if !scan.warnings.is_empty() {
@@ -870,6 +969,35 @@ pub(crate) fn resolve_resolution(value: &str, resolutions: &[String]) -> Result<
 }
 
 pub async fn submit(
+    root: &Path,
+    settings: &GenerationSettings,
+    input: GenerationInput,
+) -> Result<GenerationRecord> {
+    submit_with_tier(root, settings, input, "manual").await
+}
+
+pub async fn submit_with_tier(
+    root: &Path,
+    settings: &GenerationSettings,
+    input: GenerationInput,
+    tier: &str,
+) -> Result<GenerationRecord> {
+    let normalized_tier = match tier.trim().to_ascii_lowercase().as_str() {
+        "draft" => "draft",
+        "final" => "final",
+        _ => "manual",
+    };
+    let record = submit_inner(root, settings, input).await?;
+    database(root)?
+        .execute(
+            "UPDATE generations SET tier = ?2 WHERE task_id = ?1",
+            params![record.task_id, normalized_tier],
+        )
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    get(root, &record.task_id)
+}
+
+async fn submit_inner(
     root: &Path,
     settings: &GenerationSettings,
     input: GenerationInput,
@@ -1378,9 +1506,17 @@ async fn download(
     url: &str,
 ) -> Result<String> {
     let document = storage::document_path(root, &record.document, true)?;
-    let parent = document
+    let doc_parent = document
         .parent()
         .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
+    let in_episode = crate::episodes::episode_selector_from_document(&record.document).is_some();
+    let target_dir = if in_episode {
+        let dir = doc_parent.join("制作");
+        fs::create_dir_all(&dir)?;
+        dir
+    } else {
+        doc_parent.to_path_buf()
+    };
     let timestamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
     let stem = video_stem(&document, &record.shot_id, &timestamp);
     let mut response = download_client(settings)?
@@ -1394,7 +1530,7 @@ async fn download(
             format!("视频下载失败：{}", response.status()),
         ));
     }
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&target_dir)?;
     while let Some(chunk) = response
         .chunk()
         .await
@@ -1403,7 +1539,12 @@ async fn download(
         temp.write_all(&chunk)?;
     }
     temp.as_file().sync_all()?;
-    persist_download(temp, parent, &stem, &record.task_id)
+    let filename = persist_download(temp, &target_dir, &stem, &record.task_id)?;
+    if in_episode {
+        Ok(format!("制作/{filename}"))
+    } else {
+        Ok(filename)
+    }
 }
 
 pub async fn poll(
@@ -1630,10 +1771,25 @@ pub fn import_media(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("bin");
+    let in_episode = crate::episodes::episode_selector_from_document(document).is_some();
+    let is_audio = storage::media_kind(&source) == Some("audio");
+    let sub_folder = if in_episode {
+        Some(if is_audio { "配音" } else { "素材" })
+    } else {
+        None
+    };
     let document = storage::document_path(root, document, true)?;
-    let parent = document
+    let doc_parent = document
         .parent()
         .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
+    let parent = match sub_folder {
+        Some(folder) => {
+            let dir = doc_parent.join(folder);
+            fs::create_dir_all(&dir)?;
+            dir
+        }
+        None => doc_parent.to_path_buf(),
+    };
     let safe_slot: String = slot
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -1650,7 +1806,10 @@ pub fn import_media(
     let destination = parent.join(&filename);
     let bytes = fs::read(source)?;
     storage::atomic_write(&destination, &bytes, true)?;
-    Ok(filename)
+    match sub_folder {
+        Some(folder) => Ok(format!("{folder}/{filename}")),
+        None => Ok(filename),
+    }
 }
 
 #[cfg(test)]
@@ -1800,7 +1959,7 @@ mod tests {
             .execute_batch(
                 "INSERT INTO generations SELECT 'other-task', document, shot_id, status,
              prompt, duration, resolution, seed, image_refs, audio_refs, remote_url,
-             local_file, error, created_at, updated_at FROM generations;",
+             local_file, error, created_at, updated_at, tier FROM generations;",
             )
             .unwrap();
         assert!(delete(&root, "01.md", "S001", "delete-task").is_err());
@@ -1935,7 +2094,12 @@ mod tests {
             ("episodes/2 测试.md", "0002 S007_20260913-222911"),
             ("episodes/123 测试.md", "0123 S007_20260913-222911"),
             ("episodes/10000 测试.md", "10000 S007_20260913-222911"),
-            ("01 目录/episode.md", "S007_20260913-222911"),
+            ("01 目录/episode.md", "0001 S007_20260913-222911"),
+            (
+                "episodes/0001-殿前归信/剧本.md",
+                "0001 S007_20260913-222911",
+            ),
+            ("episodes/未编号/剧本.md", "S007_20260913-222911"),
         ] {
             assert_eq!(
                 video_stem(Path::new(document), "S007", "20260913-222911"),
