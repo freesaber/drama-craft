@@ -4,24 +4,25 @@ import { ui } from "./i18n";
 import type {
   ApiPlatformType,
   ApiProfile,
-  AudioApiProfile,
-  AudioSettings,
   GenerationPolicy,
   GenerationSettings,
   PlatformAccount,
   ProjectVideoModel,
-  SupportedVideoModel,
+  RouteModality,
 } from "./types";
 import {
   API_PLATFORM_TYPES,
+  AUTODL_AUDIO_PRESETS,
   AUTODL_RESOLUTION_PRESETS,
   DEFAULT_GENERATION_POLICY,
   HAPPYWAN_MODEL_OPTIONS,
   PLATFORM_ENDPOINT_PRESETS,
   PROJECT_VIDEO_MODELS,
+  QIANWEN_AUDIO_OPTIONS,
   QIANWEN_PRESETS,
   XIAOYUNQUE_MODEL_OPTIONS,
   XIAOYUNQUE_PRESETS,
+  audioApiProfile,
   autodlApiProfile,
   compactResolutionsJson,
   emptyApiProfile,
@@ -31,11 +32,8 @@ import {
   qianwenApiProfile,
   routeSupportsModel,
   xiaoyunqueApiProfile,
-  type AutodlPreset,
-  type QianwenPreset,
 } from "./videoWorkflows";
 
-type ProfileList<Profile> = { profiles: Profile[]; activeProfileId: string };
 type EditorTarget<Profile> = {
   action: "add" | "edit" | "delete";
   profile: Profile;
@@ -56,13 +54,12 @@ export function VideoApiDialog({
   busy,
   onClose,
   onSaved,
-}: DialogProps<GenerationSettings> & {
-  projectModel?: SupportedVideoModel;
-}) {
+}: DialogProps<GenerationSettings>) {
   const titleId = useId();
   const deleteTitleId = useId();
   const [settings, setSettings] = useState<GenerationSettings | null>(null);
   const [tab, setTab] = useState<"routes" | "providers" | "policy">("routes");
+  const [modalityFilter, setModalityFilter] = useState<"all" | RouteModality>("all");
   const [pendingDefaultId, setPendingDefaultId] = useState<string | null>(null);
   const [policyDraft, setPolicyDraft] = useState<GenerationPolicy>(
     DEFAULT_GENERATION_POLICY,
@@ -116,8 +113,14 @@ export function VideoApiDialog({
     };
   }, []);
 
+  const videoRoutes = settings
+    ? settings.profiles.filter((p) => p.modality !== "audio")
+    : [];
+  const audioRoutes = settings
+    ? settings.profiles.filter((p) => p.modality === "audio")
+    : [];
   const currentDefaultId = settings
-    ? settings.activeProfileId || settings.profiles[0]?.id || ""
+    ? settings.activeProfileId || videoRoutes[0]?.id || ""
     : "";
   const selectedDefaultId = pendingDefaultId ?? currentDefaultId;
 
@@ -196,7 +199,13 @@ export function VideoApiDialog({
     setError("");
   };
 
-  const visibleRoutes = settings ? settings.profiles : [];
+  const visibleRoutes = settings
+    ? modalityFilter === "all"
+      ? settings.profiles
+      : modalityFilter === "audio"
+        ? audioRoutes
+        : videoRoutes
+    : [];
 
   const routeDeletion =
     routeTarget?.action === "delete" && settings
@@ -260,7 +269,7 @@ export function VideoApiDialog({
           }}
         >
           <header className="api-list-header">
-            <h2 id={titleId}>{ui.generation.apiSettings}</h2>
+            <h2 id={titleId}>平台与模型设置</h2>
             <div className="api-header-actions">
               <div className="mode-switch" role="tablist">
                 <button
@@ -334,14 +343,26 @@ export function VideoApiDialog({
                     }
                     setRouteTarget({
                       action: "add",
-                      profile: emptyApiProfile(
-                        crypto.randomUUID(),
-                        "",
-                        preferredProvider.platform,
-                        [],
-                        preferredProvider.id,
-                        preferredProvider.baseUrl,
-                      ),
+                      profile:
+                        modalityFilter === "audio"
+                          ? audioApiProfile(
+                              crypto.randomUUID(),
+                              "",
+                              preferredProvider.platform,
+                              preferredProvider.id,
+                              preferredProvider.baseUrl,
+                            )
+                          : {
+                              ...emptyApiProfile(
+                                crypto.randomUUID(),
+                                "",
+                                preferredProvider.platform,
+                                [],
+                                preferredProvider.id,
+                                preferredProvider.baseUrl,
+                              ),
+                              modality: "video",
+                            },
                     });
                   }}
                 >
@@ -355,9 +376,34 @@ export function VideoApiDialog({
 
           {tab === "routes" ? (
             <>
-              <p className="api-list-hint">
-                所有项目共用以下平台账号与模型路由（支持小云雀、千问 AI 平台、AutoDL）。模型名可自由填写以适配新模型；Codex 通过 <code>drama-craft-cli models list</code> 读取路由与备注，无法读取明文密钥。
-              </p>
+              <div className="route-filter-bar">
+                <p className="api-list-hint">
+                  视频与音频共用「平台账号」里的同一份 API Key（小云雀、千问、AutoDL）。模型名可自由填写；Codex 通过 <code>drama-craft-cli models list</code> 读取路由，无法读取明文密钥。
+                </p>
+                <div className="mode-switch">
+                  <button
+                    type="button"
+                    aria-pressed={modalityFilter === "all"}
+                    onClick={() => setModalityFilter("all")}
+                  >
+                    全部 ({settings?.profiles.length ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={modalityFilter === "video"}
+                    onClick={() => setModalityFilter("video")}
+                  >
+                    视频 ({videoRoutes.length})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={modalityFilter === "audio"}
+                    onClick={() => setModalityFilter("audio")}
+                  >
+                    音频 ({audioRoutes.length})
+                  </button>
+                </div>
+              </div>
               {settings?.providers.length === 0 ? (
                 <div className="api-empty-callout">
                   <p className="muted">{ui.apiProfiles.noProviders}</p>
@@ -374,29 +420,46 @@ export function VideoApiDialog({
                   <table>
                     <thead>
                       <tr>
-                        <th scope="col">{ui.apiProfiles.defaultColumn}</th>
+                        <th scope="col">默认视频</th>
                         <th scope="col">{ui.generation.profileName}</th>
+                        <th scope="col">类型</th>
                         <th scope="col">{ui.apiProfiles.providerColumn}</th>
-                        <th scope="col">{ui.apiProfiles.familiesColumn}</th>
                         <th scope="col">{ui.apiProfiles.modelColumn}</th>
                         <th scope="col">{ui.apiProfiles.actions}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {visibleRoutes.map((profile) => {
+                        const isAudio = profile.modality === "audio";
+                        const isDefaultAudio =
+                          isAudio &&
+                          (settings?.policy?.defaultAudioRouteId ?? "") ===
+                            profile.id;
+                        const pendingAudioProtocol =
+                          isAudio && profile.type !== "autodl";
                         return (
                           <tr key={profile.id}>
                             <td>
-                              <input
-                                type="radio"
-                                name={titleId}
-                                aria-label={ui.apiProfiles.setDefault(
-                                  profile.name,
-                                )}
-                                checked={profile.id === selectedDefaultId}
-                                disabled={disabled}
-                                onChange={() => setPendingDefaultId(profile.id)}
-                              />
+                              {isAudio ? (
+                                isDefaultAudio ? (
+                                  <span className="pill">默认音频</span>
+                                ) : (
+                                  <span className="muted">—</span>
+                                )
+                              ) : (
+                                <input
+                                  type="radio"
+                                  name={titleId}
+                                  aria-label={ui.apiProfiles.setDefault(
+                                    profile.name,
+                                  )}
+                                  checked={profile.id === selectedDefaultId}
+                                  disabled={disabled}
+                                  onChange={() =>
+                                    setPendingDefaultId(profile.id)
+                                  }
+                                />
+                              )}
                             </td>
                             <th scope="row">
                               <div>{profile.name}</div>
@@ -404,13 +467,30 @@ export function VideoApiDialog({
                                 <small className="muted">{profile.notes}</small>
                               )}
                             </th>
+                            <td>
+                              <span
+                                className={`pill${isAudio ? " tier-final" : ""}`}
+                              >
+                                {isAudio ? "音频" : "视频"}
+                              </span>
+                              {!isAudio && (
+                                <div className="muted" style={{ fontSize: 11 }}>
+                                  {formatFamilies(profile)}
+                                </div>
+                              )}
+                              {pendingAudioProtocol && (
+                                <div className="muted" style={{ fontSize: 11 }}>
+                                  协议待对接
+                                </div>
+                              )}
+                            </td>
                             <td>{formatProviderCell(profile)}</td>
                             <td>
-                              <span className="api-family-badge">
-                                {formatFamilies(profile)}
-                              </span>
+                              {profile.model ||
+                                (profile.submitUrl
+                                  ? profile.submitUrl.split("/").filter(Boolean).at(-1)
+                                  : "工作流")}
                             </td>
-                            <td>{profile.model || "工作流"}</td>
                             <td>
                               <div className="api-profile-actions">
                                 <button
@@ -573,10 +653,10 @@ export function VideoApiDialog({
               </p>
               <div className="policy-grid">
                 <label>
-                  主力模型路由
+                  主力视频路由
                   <select
                     value={policyDraft.primaryRouteId}
-                    disabled={disabled || !settings?.profiles.length}
+                    disabled={disabled || !videoRoutes.length}
                     onChange={(event) =>
                       setPolicyDraft({
                         ...policyDraft,
@@ -587,10 +667,31 @@ export function VideoApiDialog({
                       })
                     }
                   >
-                    <option value="">（使用默认选中路由）</option>
-                    {(settings?.profiles ?? []).map((route) => (
+                    <option value="">（使用默认选中视频路由）</option>
+                    {videoRoutes.map((route) => (
                       <option key={route.id} value={route.id}>
                         {route.name}（{route.type} · {route.model || "工作流"}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  默认音频路由（TTS）
+                  <select
+                    value={policyDraft.defaultAudioRouteId}
+                    disabled={disabled || !audioRoutes.length}
+                    onChange={(event) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        defaultAudioRouteId: event.target.value,
+                      })
+                    }
+                  >
+                    <option value="">（未指定 / 首个音频路由）</option>
+                    {audioRoutes.map((route) => (
+                      <option key={route.id} value={route.id}>
+                        {route.name}（{route.type}
+                        {route.type !== "autodl" ? " · 协议待对接" : ""}）
                       </option>
                     ))}
                   </select>
@@ -682,9 +783,9 @@ export function VideoApiDialog({
                 </label>
               </div>
               <div className="policy-fallbacks">
-                <span>兜底模型路由（按勾选顺序回退）</span>
+                <span>兜底视频路由（按勾选顺序回退）</span>
                 <div className="api-editor-toggles">
-                  {(settings?.profiles ?? [])
+                  {videoRoutes
                     .filter((route) => route.id !== policyDraft.primaryRouteId)
                     .map((route) => {
                       const idx = policyDraft.fallbackRouteIds.indexOf(
@@ -1215,12 +1316,15 @@ function ModelRouteEditor({
   const adding = target.action === "add";
   const [profile, setProfile] = useState<ApiProfile>(() => ({
     ...target.profile,
-    resolutions: compactResolutionsJson(target.profile.resolutions),
-    modelFamilies: target.profile.modelFamilies?.length
-      ? [...target.profile.modelFamilies]
-      : [defaultModel],
+    modality: target.profile.modality === "audio" ? "audio" : "video",
+    resolutions:
+      target.profile.modality === "audio"
+        ? ""
+        : compactResolutionsJson(target.profile.resolutions),
+    modelFamilies: [...(target.profile.modelFamilies ?? [])],
   }));
 
+  const isAudio = profile.modality === "audio";
   const selectedProvider =
     providers.find((item) => item.id === profile.providerId) ?? providers[0];
   const platform = selectedProvider?.platform ?? profile.type ?? "autodl";
@@ -1238,22 +1342,68 @@ function ModelRouteEditor({
     });
   };
 
+  const applyModalityChange = (nextModality: RouteModality) => {
+    const prov = selectedProvider;
+    setProfile((current) => {
+      if ((current.modality ?? "video") === nextModality) return current;
+      if (nextModality === "audio") {
+        return {
+          ...audioApiProfile(
+            current.id,
+            current.name,
+            platform,
+            prov?.id ?? current.providerId,
+            prov?.baseUrl ?? "",
+          ),
+          notes: current.notes ?? "",
+          hasAuthorization: prov?.hasAuthorization ?? current.hasAuthorization,
+        };
+      }
+      return {
+        ...emptyApiProfile(
+          current.id,
+          current.name,
+          platform,
+          current.modelFamilies,
+          prov?.id ?? current.providerId,
+          prov?.baseUrl ?? "",
+        ),
+        modality: "video",
+        notes: current.notes ?? "",
+        hasAuthorization: prov?.hasAuthorization ?? current.hasAuthorization,
+      };
+    });
+  };
+
   const applyProviderChange = (nextProviderId: string) => {
     const nextProvider = providers.find((item) => item.id === nextProviderId);
     if (!nextProvider) return;
     setProfile((current) => {
       if (nextProvider.platform !== current.type) {
+        if (current.modality === "audio") {
+          return {
+            ...audioApiProfile(
+              current.id,
+              current.name,
+              nextProvider.platform,
+              nextProvider.id,
+              nextProvider.baseUrl,
+            ),
+            notes: current.notes ?? "",
+            hasAuthorization: nextProvider.hasAuthorization,
+          };
+        }
         return {
           ...emptyApiProfile(
             current.id,
             current.name,
             nextProvider.platform,
-            current.modelFamilies.length
-              ? current.modelFamilies
-              : [defaultModel],
+            current.modelFamilies,
             nextProvider.id,
             nextProvider.baseUrl,
           ),
+          modality: "video",
+          notes: current.notes ?? "",
           hasAuthorization: nextProvider.hasAuthorization,
         };
       }
@@ -1267,7 +1417,7 @@ function ModelRouteEditor({
   };
 
   const fillVideoDefaults = () => {
-    if (adding && isAutodl) {
+    if (adding && isAutodl && !isAudio) {
       setProfile((current) => fillEmptyAutodlPreset(current));
     }
   };
@@ -1320,7 +1470,69 @@ function ModelRouteEditor({
             </select>
           </label>
 
-          {adding && selectedProvider && (
+          <label>
+            模型类型（共用上方平台账号密钥）
+            <div className="mode-switch">
+              <button
+                type="button"
+                aria-pressed={!isAudio}
+                disabled={disabled}
+                onClick={() => applyModalityChange("video")}
+              >
+                视频模型
+              </button>
+              <button
+                type="button"
+                aria-pressed={isAudio}
+                disabled={disabled}
+                onClick={() => applyModalityChange("audio")}
+              >
+                音频模型（TTS）
+              </button>
+            </div>
+          </label>
+
+          {adding && selectedProvider && isAudio && (isAutodl || isQianwen) && (
+            <label>
+              选择音频模型预设（可选）
+              <select
+                value=""
+                disabled={disabled}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  if (!val) return;
+                  setProfile({
+                    ...audioApiProfile(
+                      profile.id,
+                      val,
+                      platform,
+                      selectedProvider.id,
+                      selectedProvider.baseUrl,
+                      val,
+                    ),
+                    notes: profile.notes ?? "",
+                    hasAuthorization: selectedProvider.hasAuthorization,
+                  });
+                }}
+              >
+                <option value="">选择预设快速填充…</option>
+                {isAutodl &&
+                  AUTODL_AUDIO_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.workflow}>
+                      {preset.label}
+                    </option>
+                  ))}
+                {isQianwen &&
+                  QIANWEN_AUDIO_OPTIONS.map((model) => (
+                    <option key={model} value={model}>
+                      {model}（协议待对接）
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+
+          {adding && selectedProvider && !isAudio && (
             <label>
               {ui.apiProfiles.chooseModelPreset}
               <select
@@ -1410,25 +1622,27 @@ function ModelRouteEditor({
             />
           </label>
 
-          <div className="api-family-group">
-            <span>提示词参考族标签（可选，不再限制项目）</span>
-            <div className="api-editor-toggles">
-              {PROJECT_VIDEO_MODELS.map((item) => (
-                <label key={item.id} className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={profile.modelFamilies.includes(item.id)}
-                    disabled={disabled}
-                    onChange={() => toggleFamily(item.id)}
-                  />
-                  {item.shortLabel}
-                </label>
-              ))}
+          {!isAudio && (
+            <div className="api-family-group">
+              <span>提示词参考族标签（可选，不再限制项目）</span>
+              <div className="api-editor-toggles">
+                {PROJECT_VIDEO_MODELS.map((item) => (
+                  <label key={item.id} className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={profile.modelFamilies.includes(item.id)}
+                      disabled={disabled}
+                      onChange={() => toggleFamily(item.id)}
+                    />
+                    {item.shortLabel}
+                  </label>
+                ))}
+              </div>
+              <small className="api-inline-hint">
+                仅用于提示 Codex 应按哪套模型参考卡片写提示词；留空表示通用。
+              </small>
             </div>
-            <small className="api-inline-hint">
-              仅用于提示 Codex 应按哪套模型参考卡片写提示词；留空表示通用。
-            </small>
-          </div>
+          )}
 
           <label>
             给智能体的路由备注（可选）
@@ -1452,72 +1666,86 @@ function ModelRouteEditor({
                 disabled={disabled}
                 spellCheck={false}
                 placeholder={
-                  isXiaoyunque
-                    ? "MiniMax-H3、wan3.0 或 Seedance_2.5"
-                    : ui.generation.modelPlaceholder
+                  isAudio
+                    ? isQianwen
+                      ? "例如：qwen-audio-3.1-tts-flash"
+                      : "填写平台音频模型名"
+                    : isXiaoyunque
+                      ? "MiniMax-H3、wan3.0 或 Seedance_2.6"
+                      : ui.generation.modelPlaceholder
                 }
                 onChange={(event) =>
                   setProfile({ ...profile, model: event.target.value })
                 }
               />
               <datalist id={modelListId}>
-                {(isXiaoyunque
-                  ? XIAOYUNQUE_MODEL_OPTIONS
-                  : HAPPYWAN_MODEL_OPTIONS
+                {(isAudio
+                  ? isQianwen
+                    ? QIANWEN_AUDIO_OPTIONS
+                    : []
+                  : isXiaoyunque
+                    ? XIAOYUNQUE_MODEL_OPTIONS
+                    : HAPPYWAN_MODEL_OPTIONS
                 ).map((model) => (
                   <option key={model} value={model} />
                 ))}
               </datalist>
               <small>
-                {isXiaoyunque
-                  ? ui.apiProfiles.xiaoyunqueModelHint
-                  : ui.generation.modelHint}
+                {isAudio
+                  ? "共用当前平台账号的 API Key。注：目前仅 AutoDL 音频（indextts2-v1）已对接执行协议；千问/小云雀音频可先登记，后续按官方文档补齐适配器。"
+                  : isXiaoyunque
+                    ? ui.apiProfiles.xiaoyunqueModelHint
+                    : ui.generation.modelHint}
               </small>
             </label>
           )}
 
-          <label>
-            {ui.generation.submitUrl}
-            <input
-              value={profile.submitUrl}
-              required
-              disabled={disabled}
-              spellCheck={false}
-              onChange={(event) =>
-                setProfile({ ...profile, submitUrl: event.target.value })
-              }
-              onBlur={fillVideoDefaults}
-            />
-            <small>
-              {isXiaoyunque
-                ? ui.apiProfiles.xiaoyunqueSubmitHint
-                : isQianwen
-                  ? ui.generation.qianwenSubmitHint
-                  : ui.generation.submitUrlHint}
-            </small>
-          </label>
+          {(!isAudio || isAutodl) && (
+            <>
+              <label>
+                {ui.generation.submitUrl}
+                <input
+                  value={profile.submitUrl}
+                  required
+                  disabled={disabled}
+                  spellCheck={false}
+                  onChange={(event) =>
+                    setProfile({ ...profile, submitUrl: event.target.value })
+                  }
+                  onBlur={fillVideoDefaults}
+                />
+                <small>
+                  {isXiaoyunque
+                    ? ui.apiProfiles.xiaoyunqueSubmitHint
+                    : isQianwen
+                      ? ui.generation.qianwenSubmitHint
+                      : ui.generation.submitUrlHint}
+                </small>
+              </label>
 
-          <label>
-            {ui.generation.queryUrl}
-            <input
-              value={profile.queryUrl}
-              required
-              disabled={disabled}
-              spellCheck={false}
-              onChange={(event) =>
-                setProfile({ ...profile, queryUrl: event.target.value })
-              }
-            />
-            <small>
-              {isXiaoyunque
-                ? ui.apiProfiles.xiaoyunqueQueryHint
-                : isQianwen
-                  ? ui.generation.qianwenQueryHint
-                  : ui.generation.queryUrlHint}
-            </small>
-          </label>
+              <label>
+                {ui.generation.queryUrl}
+                <input
+                  value={profile.queryUrl}
+                  required
+                  disabled={disabled}
+                  spellCheck={false}
+                  onChange={(event) =>
+                    setProfile({ ...profile, queryUrl: event.target.value })
+                  }
+                />
+                <small>
+                  {isXiaoyunque
+                    ? ui.apiProfiles.xiaoyunqueQueryHint
+                    : isQianwen
+                      ? ui.generation.qianwenQueryHint
+                      : ui.generation.queryUrlHint}
+                </small>
+              </label>
+            </>
+          )}
 
-          {isXiaoyunque && (
+          {!isAudio && isXiaoyunque && (
             <label>
               {ui.apiProfiles.uploadUrl}
               <input
@@ -1533,46 +1761,48 @@ function ModelRouteEditor({
             </label>
           )}
 
-          <div className="api-editor-parameters">
-            <label>
-              {ui.generation.resolutions}
-              <input
-                value={profile.resolutions}
-                required
-                disabled={disabled}
-                spellCheck={false}
-                onChange={(event) =>
-                  setProfile({ ...profile, resolutions: event.target.value })
-                }
-              />
-              {(isQianwen || isXiaoyunque) && (
-                <small>
-                  {isXiaoyunque
-                    ? ui.apiProfiles.xiaoyunqueResolutionsHint
-                    : ui.generation.qianwenResolutionsHint}
-                </small>
-              )}
-            </label>
-            {isAutodl && (
+          {!isAudio && (
+            <div className="api-editor-parameters">
               <label>
-                {ui.generation.defaultSeed}
+                {ui.generation.resolutions}
                 <input
-                  value={profile.defaultSeed}
-                  inputMode="numeric"
+                  value={profile.resolutions}
+                  required
                   disabled={disabled}
-                  placeholder={ui.generation.defaultSeedPlaceholder}
+                  spellCheck={false}
                   onChange={(event) =>
-                    setProfile({
-                      ...profile,
-                      defaultSeed: event.target.value.replace(/[^0-9]/g, ""),
-                    })
+                    setProfile({ ...profile, resolutions: event.target.value })
                   }
                 />
+                {(isQianwen || isXiaoyunque) && (
+                  <small>
+                    {isXiaoyunque
+                      ? ui.apiProfiles.xiaoyunqueResolutionsHint
+                      : ui.generation.qianwenResolutionsHint}
+                  </small>
+                )}
               </label>
-            )}
-          </div>
+              {isAutodl && (
+                <label>
+                  {ui.generation.defaultSeed}
+                  <input
+                    value={profile.defaultSeed}
+                    inputMode="numeric"
+                    disabled={disabled}
+                    placeholder={ui.generation.defaultSeedPlaceholder}
+                    onChange={(event) =>
+                      setProfile({
+                        ...profile,
+                        defaultSeed: event.target.value.replace(/[^0-9]/g, ""),
+                      })
+                    }
+                  />
+                </label>
+              )}
+            </div>
+          )}
 
-          {isQianwen && (
+          {!isAudio && isQianwen && (
             <div className="api-editor-toggles">
               <label className="checkbox-label">
                 <input
@@ -1632,796 +1862,11 @@ function ModelRouteEditor({
                 disabled ||
                 !selectedProvider ||
                 !profile.name.trim() ||
-                !profile.submitUrl.trim() ||
-                !profile.queryUrl.trim() ||
-                (isXiaoyunque && !profile.uploadUrl?.trim()) ||
-                !profile.resolutions.trim() ||
+                ((!isAudio || isAutodl) &&
+                  (!profile.submitUrl.trim() || !profile.queryUrl.trim())) ||
+                (!isAudio && isXiaoyunque && !profile.uploadUrl?.trim()) ||
+                (!isAudio && !profile.resolutions.trim()) ||
                 ((isQianwen || isXiaoyunque) && !profile.model?.trim())
-              }
-            >
-              {saving ? ui.busy : ui.save}
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
-  );
-}
-
-function emptyAudioProfile(id: string, name: string): AudioApiProfile {
-  return {
-    id,
-    name,
-    type: "autodl",
-    submitUrl:
-      "https://autodl.art/api/v1/comfyui/comfyui_workflow/indextts2-v1",
-    queryUrl:
-      "https://autodl.art/api/v1/comfyui/comfyui_workflow/result/{task_id}",
-    hasAuthorization: false,
-  };
-}
-
-export function AudioApiDialog(props: DialogProps<AudioSettings>) {
-  return (
-    <ApiSettingsDialog<AudioApiProfile, AudioSettings>
-      {...props}
-      title={ui.audio.apiSettings}
-      submitHint={ui.audio.submitHint}
-      load={api.audioSettings}
-      save={api.setAudioSettings}
-      readToken={api.audioAuthorization}
-      create={emptyAudioProfile}
-    />
-  );
-}
-
-function ApiSettingsDialog<
-  Profile extends {
-    id: string;
-    name: string;
-    type: string;
-    submitUrl: string;
-    queryUrl: string;
-    hasAuthorization: boolean;
-  },
-  Settings extends ProfileList<Profile>,
->({
-  busy,
-  onClose,
-  onSaved,
-  title,
-  lockedNotice,
-  lockedPlatform,
-  submitHint,
-  load,
-  save,
-  readToken,
-  create,
-  createAutodlPreset,
-  createQianwenPreset,
-}: DialogProps<Settings> & {
-  title: string;
-  lockedNotice?: string;
-  lockedPlatform?: ApiPlatformType;
-  submitHint: string;
-  load: () => Promise<Settings>;
-  save: (
-    settings: Settings,
-    tokens: Record<string, string>,
-  ) => Promise<Settings>;
-  readToken: (id: string) => Promise<string>;
-  create: (id: string, name: string) => Profile;
-  createAutodlPreset?: (id: string, preset: AutodlPreset) => Profile;
-  createQianwenPreset?: (id: string, preset: QianwenPreset) => Profile;
-}) {
-  const titleId = useId();
-  const deleteTitleId = useId();
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [pendingDefaultId, setPendingDefaultId] = useState<string | null>(null);
-  const [target, setTarget] = useState<EditorTarget<Profile> | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [checkingBalanceId, setCheckingBalanceId] = useState<string | null>(
-    null,
-  );
-  const [balances, setBalances] = useState<Record<string, string>>({});
-  const addButton = useRef<HTMLButtonElement>(null);
-  const opener = useRef<HTMLElement | null>(null);
-  const disabled = busy || saving;
-  const selectedDefaultId = pendingDefaultId ?? settings?.activeProfileId ?? "";
-
-  useEffect(() => {
-    let alive = true;
-    void load()
-      .then((value) => {
-        if (alive) setSettings(value);
-      })
-      .catch((reason) => {
-        if (alive) setError(errorMessage(reason));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [load]);
-
-  const loaded = settings !== null;
-  useEffect(() => {
-    if (target || !loaded) return;
-    const button = opener.current;
-    if (button?.isConnected) button.focus();
-    else addButton.current?.focus();
-    opener.current = null;
-  }, [target, loaded]);
-
-  const open = (next: EditorTarget<Profile>, button: HTMLElement) => {
-    opener.current = button;
-    setError("");
-    setTarget(next);
-  };
-  const checkBalance = async (providerId: string) => {
-    setCheckingBalanceId(providerId);
-    setError("");
-    try {
-      const result = await api.checkProviderBalance(providerId);
-      setBalances((current) => ({
-        ...current,
-        [providerId]: result.balance,
-      }));
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setCheckingBalanceId(null);
-    }
-  };
-
-  const closeChild = () => {
-    if (saving) return;
-    setTarget(null);
-    setError("");
-  };
-
-  const persist = async (
-    next: Settings,
-    tokens: Record<string, string> = {},
-  ) => {
-    if (disabled) return false;
-    setSaving(true);
-    setError("");
-    try {
-      const saved = await save(next, tokens);
-      setSettings(saved);
-      setPendingDefaultId((id) =>
-        id !== saved.activeProfileId &&
-        saved.profiles.some((item) => item.id === id)
-          ? id
-          : null,
-      );
-      setTarget(null);
-      onSaved(saved);
-      return true;
-    } catch (reason) {
-      setError(errorMessage(reason));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const confirmDefault = async () => {
-    if (!settings || disabled) return;
-    if (
-      selectedDefaultId === settings.activeProfileId ||
-      (await persist({ ...settings, activeProfileId: selectedDefaultId }))
-    ) {
-      onClose();
-    }
-  };
-
-  const deletion =
-    target?.action === "delete" && settings
-      ? settings.profiles.filter((profile) => profile.id !== target.profile.id)
-      : null;
-  const deletingDefault =
-    target?.action === "delete" &&
-    target.profile.id === settings?.activeProfileId;
-
-  const formatTypeCell = (profile: Profile) => {
-    const base =
-      API_PLATFORM_TYPES.find((item) => item.id === profile.type)?.label ??
-      profile.type;
-    if (isVideoProfile(profile) && profile.type === "qianwen" && profile.model) {
-      return `${base} · ${profile.model}`;
-    }
-    return base;
-  };
-
-  return (
-    <>
-      <div
-        className="modal-backdrop"
-        onClick={() => {
-          if (!saving && !target) onClose();
-        }}
-      >
-        <section
-          className="modal api-list-modal"
-          role="dialog"
-          aria-modal={!target}
-          aria-labelledby={titleId}
-          inert={target !== null}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && !saving) onClose();
-          }}
-        >
-          <header className="api-list-header">
-            <h2 id={titleId}>{title}</h2>
-            <button
-              ref={addButton}
-              type="button"
-              className="primary-button"
-              disabled={disabled || !settings}
-              onClick={(event) =>
-                open(
-                  { action: "add", profile: create(crypto.randomUUID(), "") },
-                  event.currentTarget,
-                )
-              }
-            >
-              {ui.apiProfiles.add}
-            </button>
-          </header>
-          {lockedNotice && (
-            <p className="api-locked-notice">{lockedNotice}</p>
-          )}
-          <p className="api-list-hint">{ui.apiProfiles.defaultHint}</p>
-          {settings?.profiles.length ? (
-            <div className="api-list-table">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">{ui.apiProfiles.defaultColumn}</th>
-                    <th scope="col">{ui.generation.profileName}</th>
-                    <th scope="col">{ui.generation.platformType}</th>
-                    <th scope="col">{ui.apiProfiles.tokenColumn}</th>
-                    <th scope="col">{ui.apiProfiles.actions}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {settings.profiles.map((profile) => (
-                    <tr key={profile.id}>
-                      <td>
-                        <input
-                          type="radio"
-                          name={titleId}
-                          aria-label={ui.apiProfiles.setDefault(profile.name)}
-                          checked={profile.id === selectedDefaultId}
-                          disabled={disabled}
-                          onChange={() => setPendingDefaultId(profile.id)}
-                        />
-                      </td>
-                      <th scope="row">{profile.name}</th>
-                      <td>{formatTypeCell(profile)}</td>
-                      <td
-                        className={
-                          profile.hasAuthorization ? "token-saved" : "muted"
-                        }
-                      >
-                        {profile.hasAuthorization
-                          ? ui.apiProfiles.tokenSaved
-                          : ui.apiProfiles.tokenMissing}
-                      </td>
-                      <td>
-                        <div className="api-profile-actions">
-                          <button
-                            type="button"
-                            disabled={disabled}
-                            onClick={(event) =>
-                              open(
-                                { action: "edit", profile },
-                                event.currentTarget,
-                              )
-                            }
-                          >
-                            {ui.apiProfiles.edit}
-                          </button>
-                          <button
-                            type="button"
-                            className="danger-button"
-                            disabled={disabled}
-                            onClick={(event) =>
-                              open(
-                                { action: "delete", profile },
-                                event.currentTarget,
-                              )
-                            }
-                          >
-                            {ui.apiProfiles.delete}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="muted">
-              {settings ? ui.generation.noProfiles : !error && ui.busy}
-            </p>
-          )}
-          {!target && error && (
-            <p className="warning-text" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="modal-actions">
-            <button type="button" disabled={saving} onClick={onClose}>
-              {ui.cancel}
-            </button>
-            <button
-              type="button"
-              className="primary-button"
-              disabled={disabled || !settings}
-              onClick={() => void confirmDefault()}
-            >
-              {saving ? ui.busy : ui.apiProfiles.confirm}
-            </button>
-          </div>
-        </section>
-      </div>
-      {settings && target && target.action !== "delete" && (
-        <ApiProfileEditor
-          target={target}
-          disabled={disabled}
-          saving={saving}
-          error={error}
-          lockedPlatform={lockedPlatform}
-          submitHint={submitHint}
-          readToken={readToken}
-          createAutodlPreset={createAutodlPreset}
-          createQianwenPreset={createQianwenPreset}
-          onClose={closeChild}
-          onSave={(profile, token) =>
-            void persist(
-              {
-                ...settings,
-                profiles:
-                  target.action === "add"
-                    ? [...settings.profiles, profile]
-                    : settings.profiles.map((item) =>
-                        item.id === profile.id ? profile : item,
-                      ),
-                activeProfileId: settings.activeProfileId || profile.id,
-              },
-              token === undefined ? {} : { [profile.id]: token },
-            )
-          }
-        />
-      )}
-      {settings && target?.action === "delete" && deletion && (
-        <div className="modal-backdrop api-child-backdrop" onClick={closeChild}>
-          <section
-            className="modal confirmation-modal"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby={deleteTitleId}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") closeChild();
-            }}
-          >
-            <h2 id={deleteTitleId}>{ui.apiProfiles.deleteTitle}</h2>
-            <p>{ui.apiProfiles.deleteHint(target.profile.name)}</p>
-            {deletingDefault && deletion[0] && (
-              <p>{ui.apiProfiles.replacementHint(deletion[0].name)}</p>
-            )}
-            {error && (
-              <p className="warning-text" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="modal-actions">
-              <button
-                type="button"
-                autoFocus
-                disabled={saving}
-                onClick={closeChild}
-              >
-                {ui.cancel}
-              </button>
-              <button
-                type="button"
-                className="danger-button"
-                disabled={disabled}
-                onClick={() =>
-                  void persist({
-                    ...settings,
-                    profiles: deletion,
-                    activeProfileId: deletingDefault
-                      ? (deletion[0]?.id ?? "")
-                      : settings.activeProfileId,
-                  })
-                }
-              >
-                {saving ? ui.busy : ui.apiProfiles.delete}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-    </>
-  );
-}
-
-function isVideoProfile(profile: { type: string }): profile is ApiProfile {
-  return "resolutions" in profile;
-}
-
-function ApiProfileEditor<
-  Profile extends {
-    id: string;
-    name: string;
-    type: string;
-    submitUrl: string;
-    queryUrl: string;
-    hasAuthorization: boolean;
-  },
->({
-  target,
-  disabled,
-  saving,
-  error,
-  lockedPlatform,
-  submitHint,
-  readToken,
-  createAutodlPreset,
-  createQianwenPreset,
-  onClose,
-  onSave,
-}: {
-  target: EditorTarget<Profile>;
-  disabled: boolean;
-  saving: boolean;
-  error: string;
-  lockedPlatform?: ApiPlatformType;
-  submitHint: string;
-  readToken: (id: string) => Promise<string>;
-  createAutodlPreset?: (id: string, preset: AutodlPreset) => Profile;
-  createQianwenPreset?: (id: string, preset: QianwenPreset) => Profile;
-  onClose: () => void;
-  onSave: (profile: Profile, token: string | undefined) => void;
-}) {
-  const titleId = useId();
-  const tokenId = useId();
-  const modelListId = useId();
-  const [profile, setProfile] = useState<Profile>(() =>
-    isVideoProfile(target.profile)
-      ? ({
-          ...target.profile,
-          resolutions: compactResolutionsJson(target.profile.resolutions),
-        } as unknown as Profile)
-      : target.profile,
-  );
-  const [tokenDraft, setTokenDraft] = useState<string>();
-  const [loadedToken, setLoadedToken] = useState<string>();
-  const [showToken, setShowToken] = useState(false);
-  const [readingToken, setReadingToken] = useState(false);
-  const [tokenError, setTokenError] = useState("");
-  const token = tokenDraft ?? loadedToken;
-  const tokenLocked = profile.hasAuthorization && token === undefined;
-  const video = isVideoProfile(profile) ? profile : null;
-  const isQianwen = video !== null && (lockedPlatform === "qianwen" || video.type === "qianwen");
-  const adding = target.action === "add";
-
-  const toggleToken = async () => {
-    if (showToken) {
-      setShowToken(false);
-      return;
-    }
-    if (tokenLocked) {
-      setReadingToken(true);
-      setTokenError("");
-      try {
-        setLoadedToken(await readToken(profile.id));
-      } catch (reason) {
-        setTokenError(errorMessage(reason));
-        return;
-      } finally {
-        setReadingToken(false);
-      }
-    }
-    setShowToken(true);
-  };
-
-  const fillVideoDefaults = () => {
-    if (adding && video && !isQianwen) {
-      setProfile({
-        ...profile,
-        ...fillEmptyAutodlPreset(video),
-      } as unknown as Profile);
-    }
-  };
-
-  return (
-    <div className="modal-backdrop api-child-backdrop" onClick={onClose}>
-      <section
-        className="modal api-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") onClose();
-        }}
-      >
-        <h2 id={titleId}>
-          {adding ? ui.apiProfiles.add : ui.apiProfiles.editTitle}
-        </h2>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSave(profile, tokenDraft);
-          }}
-        >
-          {adding && createAutodlPreset && (
-            <label>
-              {ui.generation.addPreset}
-              <select
-                value=""
-                disabled={disabled}
-                onChange={(event) => {
-                  const preset = AUTODL_RESOLUTION_PRESETS.find(
-                    (item) => item.id === event.target.value,
-                  );
-                  if (preset) setProfile(createAutodlPreset(profile.id, preset));
-                }}
-              >
-                <option value="">{ui.generation.choosePreset}</option>
-                {AUTODL_RESOLUTION_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {adding && createQianwenPreset && (
-            <label>
-              {ui.generation.addQianwenPreset}
-              <select
-                value=""
-                disabled={disabled}
-                onChange={(event) => {
-                  const preset = QIANWEN_PRESETS.find(
-                    (item) => item.id === event.target.value,
-                  );
-                  if (preset)
-                    setProfile(createQianwenPreset(profile.id, preset));
-                }}
-              >
-                <option value="">{ui.generation.chooseQianwenPreset}</option>
-                {QIANWEN_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label>
-            {ui.generation.profileName}
-            <input
-              autoFocus
-              value={profile.name}
-              required
-              disabled={disabled}
-              onChange={(event) =>
-                setProfile({ ...profile, name: event.target.value })
-              }
-              onBlur={fillVideoDefaults}
-            />
-          </label>
-          {isQianwen && video && (
-            <label>
-              {ui.generation.model}
-              <input
-                list={modelListId}
-                value={video.model ?? ""}
-                required
-                disabled={disabled}
-                spellCheck={false}
-                placeholder={ui.generation.modelPlaceholder}
-                onChange={(event) =>
-                  setProfile({
-                    ...profile,
-                    model: event.target.value,
-                  } as unknown as Profile)
-                }
-              />
-              <datalist id={modelListId}>
-                {HAPPYWAN_MODEL_OPTIONS.map((model) => (
-                  <option key={model} value={model} />
-                ))}
-              </datalist>
-              <small>{ui.generation.modelHint}</small>
-            </label>
-          )}
-          <label>
-            {ui.generation.submitUrl}
-            <input
-              value={profile.submitUrl}
-              required
-              disabled={disabled}
-              spellCheck={false}
-              placeholder={
-                isQianwen
-                  ? ui.generation.qianwenSubmitUrlPlaceholder
-                  : ui.generation.submitUrlPlaceholder
-              }
-              onChange={(event) =>
-                setProfile({ ...profile, submitUrl: event.target.value })
-              }
-              onBlur={fillVideoDefaults}
-            />
-            <small>{submitHint}</small>
-          </label>
-          <label>
-            {ui.generation.queryUrl}
-            <input
-              value={profile.queryUrl}
-              required
-              disabled={disabled}
-              spellCheck={false}
-              placeholder={
-                isQianwen
-                  ? ui.generation.qianwenQueryUrlPlaceholder
-                  : ui.generation.queryUrlPlaceholder
-              }
-              onChange={(event) =>
-                setProfile({ ...profile, queryUrl: event.target.value })
-              }
-            />
-            <small>
-              {isQianwen
-                ? ui.generation.qianwenQueryHint
-                : ui.generation.queryUrlHint}
-            </small>
-          </label>
-          {video && (
-            <>
-              <div className="api-editor-parameters">
-                <label>
-                  {ui.generation.resolutions}
-                  <input
-                    value={video.resolutions}
-                    required
-                    disabled={disabled}
-                    spellCheck={false}
-                    placeholder={
-                      isQianwen
-                        ? ui.generation.qianwenResolutionsPlaceholder
-                        : ui.generation.resolutionsPlaceholder
-                    }
-                    onChange={(event) =>
-                      setProfile({
-                        ...profile,
-                        resolutions: event.target.value,
-                      } as unknown as Profile)
-                    }
-                  />
-                  {isQianwen && (
-                    <small>{ui.generation.qianwenResolutionsHint}</small>
-                  )}
-                </label>
-                {!isQianwen && (
-                  <label>
-                    {ui.generation.defaultSeed}
-                    <input
-                      value={video.defaultSeed}
-                      inputMode="numeric"
-                      disabled={disabled}
-                      placeholder={ui.generation.defaultSeedPlaceholder}
-                      onChange={(event) =>
-                        setProfile({
-                          ...profile,
-                          defaultSeed: event.target.value.replace(
-                            /[^0-9]/g,
-                            "",
-                          ),
-                        } as unknown as Profile)
-                      }
-                    />
-                  </label>
-                )}
-              </div>
-              {isQianwen && (
-                <div className="api-editor-toggles">
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={video.audio !== false}
-                      disabled={disabled}
-                      onChange={(event) =>
-                        setProfile({
-                          ...profile,
-                          audio: event.target.checked,
-                        } as unknown as Profile)
-                      }
-                    />
-                    {ui.generation.qianwenAudio}
-                  </label>
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(video.watermark)}
-                      disabled={disabled}
-                      onChange={(event) =>
-                        setProfile({
-                          ...profile,
-                          watermark: event.target.checked,
-                        } as unknown as Profile)
-                      }
-                    />
-                    {ui.generation.qianwenWatermark}
-                  </label>
-                </div>
-              )}
-            </>
-          )}
-          <label htmlFor={tokenId}>
-            {isQianwen
-              ? ui.generation.qianwenAuthorization
-              : ui.generation.authorization}
-          </label>
-          <div className="secret-input">
-            <input
-              id={tokenId}
-              type={showToken ? "text" : "password"}
-              value={tokenLocked ? "••••••••••••••••" : (token ?? "")}
-              readOnly={tokenLocked}
-              disabled={disabled || readingToken}
-              onChange={(event) => setTokenDraft(event.target.value)}
-              placeholder={
-                isQianwen
-                  ? ui.generation.qianwenAuthorizationPlaceholder
-                  : ui.generation.authorizationPlaceholder
-              }
-              autoComplete="new-password"
-            />
-            <button
-              type="button"
-              disabled={disabled || readingToken}
-              onClick={() => void toggleToken()}
-            >
-              {showToken ? ui.generation.hideToken : ui.generation.showToken}
-            </button>
-          </div>
-          <small className="api-inline-hint">
-            {isQianwen
-              ? ui.generation.qianwenAuthorizationHint
-              : ui.generation.authorizationHint}
-          </small>
-          {(error || tokenError) && (
-            <p className="warning-text" role="alert">
-              {error || tokenError}
-            </p>
-          )}
-          <div className="modal-actions">
-            <button type="button" disabled={saving} onClick={onClose}>
-              {ui.cancel}
-            </button>
-            <button
-              type="submit"
-              className="primary-button"
-              disabled={
-                disabled ||
-                readingToken ||
-                !profile.name.trim() ||
-                !profile.submitUrl.trim() ||
-                !profile.queryUrl.trim() ||
-                (video !== null && !video.resolutions.trim()) ||
-                (isQianwen && !video?.model?.trim())
               }
             >
               {saving ? ui.busy : ui.save}

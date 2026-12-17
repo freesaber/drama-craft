@@ -43,7 +43,10 @@ export default function ManualGenerateModal({
 }: Props) {
   const titleId = useId();
   const policy = settings.policy ?? DEFAULT_GENERATION_POLICY;
-  const routes = settings.profiles;
+  const routes = useMemo(
+    () => settings.profiles.filter((r) => r.modality !== "audio"),
+    [settings.profiles],
+  );
 
   const initialRouteId = useMemo(() => {
     if (shot.preferredRoute) {

@@ -39,6 +39,9 @@ const HELP_TEXT: &str = r#"drama-craft-cli — DramaCraft v2 本地智能体中�
   video frames --episode <id> --video <ref> [--cols 3] [--rows 2] [--output <rel>]
   video trim --episode <id> --video <ref> --start <sec> --end <sec>
   video merge --episode <id> [--videos <ref1,ref2>] [--note <text>]
+  audio submit --episode <id> --character <name> --voice <ref>
+               (--text <t> | --text-file <file>) [--route <id|name>]
+  audio poll --task <task_id>
 "#;
 
 struct ParsedArgs {
@@ -100,6 +103,10 @@ fn parse_args(raw: Vec<String>) -> Result<ParsedArgs> {
         "--output",
         "--start",
         "--end",
+        "--character",
+        "--voice",
+        "--text",
+        "--text-file",
     ];
     let mut i = 0;
     while i < raw.len() {
@@ -542,6 +549,30 @@ async fn dispatch(args: ParsedArgs) -> Result<()> {
             let note = args.get("--note").unwrap_or("");
             let res = service::merge_episode(&root, ep, videos.as_deref(), note)?;
             print_ok(res);
+        }
+        ("audio", "submit") => {
+            let root = resolve_project(&args)?;
+            let ep = args.require("--episode")?;
+            let character = args.require("--character")?;
+            let voice = args.require("--voice")?;
+            let text = if let Some(file) = args.get("--text-file") {
+                fs::read_to_string(file)
+                    .map_err(|e| AppError::new("io", format!("无法读取台词文件 {file}：{e}")))?
+            } else {
+                args.require("--text")?.to_owned()
+            };
+            let route = args.get("--route");
+            let p = prefs::read_prefs_in(&data_dir)?;
+            let record =
+                service::submit_audio(&root, &p, ep, character, &text, voice, route).await?;
+            print_ok(record);
+        }
+        ("audio", "poll") => {
+            let root = resolve_project(&args)?;
+            let task = args.require("--task")?;
+            let p = prefs::read_prefs_in(&data_dir)?;
+            let record = service::poll_audio(&root, &p, task).await?;
+            print_ok(record);
         }
         _ => {
             return Err(AppError::new(

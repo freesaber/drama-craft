@@ -372,9 +372,17 @@ async fn download(
     extension: &str,
 ) -> Result<String> {
     let document_path = storage::document_path(root, document, true)?;
-    let parent = document_path
+    let doc_parent = document_path
         .parent()
         .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
+    let in_episode = crate::episodes::episode_selector_from_document(document).is_some();
+    let parent = if in_episode {
+        let dir = doc_parent.join("配音");
+        fs::create_dir_all(&dir)?;
+        dir
+    } else {
+        doc_parent.to_path_buf()
+    };
     let timestamp = Local::now().format("%Y%m%d-%H%M%S");
     let base = audio_stem(&document_path, character_name, &timestamp.to_string());
     let mut response = client(settings)?
@@ -388,7 +396,7 @@ async fn download(
             format!("音频下载失败：{}", response.status()),
         ));
     }
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
     while let Some(chunk) = response
         .chunk()
         .await
@@ -405,7 +413,13 @@ async fn download(
             format!("{base}_{suffix}_{collision}.{extension}")
         };
         match temp.persist_noclobber(parent.join(&filename)) {
-            Ok(_) => return Ok(filename),
+            Ok(_) => {
+                return Ok(if in_episode {
+                    format!("配音/{filename}")
+                } else {
+                    filename
+                });
+            }
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 temp = error.file
             }

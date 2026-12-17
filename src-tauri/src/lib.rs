@@ -592,63 +592,8 @@ fn set_generation_settings(
     p.generation_configuration = config.clone();
     p.generation_authorizations.clear();
     p.generation_base_url.clear();
-    write_prefs(&app, &p)?;
-    Ok(config)
-}
-
-fn audio_config_from(p: &prefs::Preferences) -> audio::Configuration {
-    let mut config = p.audio_configuration.clone();
-    for profile in &mut config.profiles {
-        profile.has_authorization = !prefs::audio_authorization(p, &profile.id).is_empty();
-    }
-    config
-}
-
-#[tauri::command]
-fn get_audio_settings(app: tauri::AppHandle) -> Result<audio::Configuration> {
-    Ok(audio_config_from(&read_prefs(&app)?))
-}
-
-#[tauri::command]
-fn get_audio_authorization(app: tauri::AppHandle, profile_id: String) -> Result<String> {
-    let p = read_prefs(&app)?;
-    if !p
-        .audio_configuration
-        .profiles
-        .iter()
-        .any(|item| item.id == profile_id)
-    {
-        return Err(AppError::new("config", "密钥没有对应的音频 API 配置"));
-    }
-    Ok(prefs::audio_authorization(&p, &profile_id))
-}
-
-#[tauri::command]
-fn set_audio_settings(
-    app: tauri::AppHandle,
-    configuration: audio::Configuration,
-    authorizations: HashMap<String, String>,
-) -> Result<audio::Configuration> {
-    let mut config = configuration.normalize()?;
-    let mut p = read_prefs(&app)?;
-    for (id, value) in authorizations {
-        if !config.profiles.iter().any(|item| item.id == id) {
-            return Err(AppError::new("config", "密钥没有对应的音频 API 配置"));
-        }
-        if value.trim().is_empty() {
-            p.audio_authorizations.remove(&id);
-        } else {
-            reqwest::header::HeaderValue::from_str(value.trim())
-                .map_err(|_| AppError::new("config", "Authorization 内容无效"))?;
-            p.audio_authorizations.insert(id, value.trim().to_owned());
-        }
-    }
-    p.audio_authorizations
-        .retain(|id, _| config.profiles.iter().any(|item| &item.id == id));
-    for profile in &mut config.profiles {
-        profile.has_authorization = !prefs::audio_authorization(&p, &profile.id).is_empty();
-    }
-    p.audio_configuration = config.clone();
+    p.audio_configuration = audio::Configuration::default();
+    p.audio_authorizations.clear();
     write_prefs(&app, &p)?;
     Ok(config)
 }
@@ -870,9 +815,6 @@ pub fn run() {
             get_generation_authorization,
             check_provider_balance,
             set_generation_settings,
-            get_audio_settings,
-            get_audio_authorization,
-            set_audio_settings,
             submit_generation,
             poll_generation,
             poll_all_active,

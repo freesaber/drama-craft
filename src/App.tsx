@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseDirectory, desktop, errorMessage } from "./api";
-import { AudioApiDialog, VideoApiDialog } from "./ApiSettingsDialog";
+import { VideoApiDialog } from "./ApiSettingsDialog";
 import EpisodeWorkbench from "./EpisodeWorkbench";
 import Preview from "./Preview";
 import SharedAssetsView from "./SharedAssetsView";
@@ -72,7 +72,7 @@ export default function App() {
   const [effectivePolicy, setEffectivePolicy] = useState<GenerationPolicy>(
     DEFAULT_GENERATION_POLICY,
   );
-  const [apiDialog, setApiDialog] = useState<"video" | "audio" | null>(null);
+  const [apiDialogOpen, setApiDialogOpen] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -408,16 +408,9 @@ export default function App() {
           <button
             type="button"
             disabled={!desktop || busy}
-            onClick={() => setApiDialog("video")}
+            onClick={() => setApiDialogOpen(true)}
           >
-            视频 API 与策略 ({generationSettings.profiles.length})
-          </button>
-          <button
-            type="button"
-            disabled={!desktop || busy}
-            onClick={() => setApiDialog("audio")}
-          >
-            音频 API
+            平台与模型设置 ({generationSettings.profiles.length})
           </button>
         </div>
       </header>
@@ -462,13 +455,6 @@ export default function App() {
               <button
                 type="button"
                 disabled={!desktop || busy}
-                onClick={() => setApiDialog("video")}
-              >
-                平台设置
-              </button>
-              <button
-                type="button"
-                disabled={!desktop || busy}
                 onClick={() => void handleOpenDirectory()}
               >
                 {ui.open}
@@ -508,7 +494,7 @@ export default function App() {
                       </td>
                       <td className="project-directory">{displayPath(item.path)}</td>
                       <td>
-                        <div className="inline-actions">
+                        <div className="inline-actions nowrap-actions">
                           <button
                             type="button"
                             onClick={() => void api.openInTerminal(item.path)}
@@ -731,7 +717,7 @@ export default function App() {
                   onReload={() => refreshWorkspace(project, true)}
                   onNotify={setNotice}
                   onError={setError}
-                  onOpenSettings={() => setApiDialog("video")}
+                  onOpenSettings={() => setApiDialogOpen(true)}
                   onOpenDoc={(path) => setTarget({ kind: "doc", path })}
                 />
               )}
@@ -840,25 +826,17 @@ export default function App() {
         </div>
       )}
 
-      {apiDialog === "video" && (
+      {apiDialogOpen && (
         <VideoApiDialog
           busy={busy}
-          onClose={() => setApiDialog(null)}
+          onClose={() => setApiDialogOpen(false)}
           onSaved={(saved) => {
             const migrated = migrateGenerationSettings(saved);
             setGenerationSettings(migrated);
             setEffectivePolicy(migrated.policy ?? DEFAULT_GENERATION_POLICY);
-            setNotice("视频 API 与生成策略已保存");
+            setNotice("平台账号、模型路由与生成策略已保存");
             if (project) void refreshWorkspace(project, false);
           }}
-        />
-      )}
-
-      {apiDialog === "audio" && (
-        <AudioApiDialog
-          busy={busy}
-          onClose={() => setApiDialog(null)}
-          onSaved={() => setNotice("音频 API 设置已保存")}
         />
       )}
 

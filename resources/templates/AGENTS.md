@@ -136,6 +136,10 @@ drama-craft-cli video wait --episode 0001 --timeout 900 --interval 5 --auto-fram
 drama-craft-cli video frames --episode 0001 --video "制作/0001_S0001_xxx.mp4" --cols 3 --rows 2
 drama-craft-cli video trim --episode 0001 --video "制作/0001_S0001_xxx.mp4" --start 0.2 --end 8.5
 drama-craft-cli video merge --episode 0001 --note "初版成片"
+
+# 生成与轮询角色配音（共用所属平台账号密钥；当前已实现 AutoDL indextts2-v1，产物下载到 配音/）
+drama-craft-cli audio submit --episode 0001 --character "秦墨" --voice "配音/秦墨音色.wav" --text "封绳已经断了。"
+drama-craft-cli audio poll --task "<task_id>"
 ```
 
 ---

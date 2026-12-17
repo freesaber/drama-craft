@@ -12,6 +12,7 @@ import type {
 export const DEFAULT_GENERATION_POLICY: GenerationPolicy = {
   primaryRouteId: "",
   fallbackRouteIds: [],
+  defaultAudioRouteId: "",
   draftResolution: "480p横(16:9)",
   finalResolution: "1080p横(16:9)",
   maxDraftAttempts: 3,
@@ -428,6 +429,12 @@ export const AUTODL_RESOLUTION_PRESETS = [
     defaultSeed: "548628410878779",
   },
   {
+    id: "minimax_h3_adl_int8",
+    label: "minimax_h3_adl_int8（极速）",
+    resolutions: H3_STANDARD_RESOLUTIONS,
+    defaultSeed: "",
+  },
+  {
     id: "minimax_h3_803",
     label: "minimax_h3_803",
     resolutions: [
@@ -457,6 +464,81 @@ export const AUTODL_RESOLUTION_PRESETS = [
 ] as const;
 
 export type AutodlPreset = (typeof AUTODL_RESOLUTION_PRESETS)[number];
+
+/** AutoDL 音频（ComfyUI 工作流）预设 */
+export const AUTODL_AUDIO_PRESETS = [
+  {
+    id: "indextts2-v1",
+    label: "indextts2-v1（IndexTTS2 语音合成）",
+    workflow: "indextts2-v1",
+  },
+] as const;
+
+/** 千问 AI 平台常见音频模型（共用千问 API Key；TTS 接口协议待后续对接） */
+export const QIANWEN_AUDIO_OPTIONS = [
+  "qwen-audio-3.1-tts-flash",
+  "qwen-audio-3.1-tts-next",
+  "qwen-audio-3.0-tts-flash",
+  "qwen3.8-omni-flash",
+] as const;
+
+export function audioApiProfile(
+  id: string,
+  name: string,
+  platform: ApiPlatformType,
+  providerId: string,
+  baseUrl: string,
+  workflowOrModel = "",
+): ApiProfile {
+  const origin = baseUrl.replace(/\/+$/, "");
+  if (platform === "autodl") {
+    const wf = workflowOrModel.trim() || "indextts2-v1";
+    const root = origin || "https://autodl.art";
+    return {
+      id,
+      name: name || wf,
+      type: "autodl",
+      modality: "audio",
+      providerId,
+      modelFamilies: [],
+      submitUrl: `${root}/api/v1/comfyui/comfyui_workflow/${wf}`,
+      queryUrl: `${root}/api/v1/comfyui/comfyui_workflow/result/{task_id}`,
+      uploadUrl: "",
+      resolutions: "",
+      defaultSeed: "",
+      model: "",
+      audio: true,
+      watermark: false,
+      promptExtend: false,
+      hasAuthorization: false,
+      notes: "",
+      tags: [],
+    };
+  }
+  const model =
+    workflowOrModel.trim() ||
+    (platform === "qianwen" ? "qwen-audio-3.1-tts-flash" : "");
+  return {
+    id,
+    name: name || model || "音频模型",
+    type: platform,
+    modality: "audio",
+    providerId,
+    modelFamilies: [],
+    submitUrl: "",
+    queryUrl: "",
+    uploadUrl: "",
+    resolutions: "",
+    defaultSeed: "",
+    model,
+    audio: true,
+    watermark: false,
+    promptExtend: false,
+    hasAuthorization: false,
+    notes: "",
+    tags: [],
+  };
+}
 
 /** 千问 AI 平台模型预设 */
 export const QIANWEN_PRESETS = [
@@ -1045,10 +1127,37 @@ export function migrateApiProfile(raw: Record<string, unknown>): ApiProfile {
   let defaultSeed = String(raw.defaultSeed ?? "");
   const model = String(raw.model ?? "").trim();
   const modelFamilies = [...new Set(rawFamilies)];
+  const modality: "video" | "audio" =
+    String(raw.modality ?? "video").trim().toLowerCase() === "audio"
+      ? "audio"
+      : "video";
   const notes = typeof raw.notes === "string" ? raw.notes : "";
   const tags = Array.isArray(raw.tags)
     ? (raw.tags as unknown[]).map((t) => String(t).trim()).filter(Boolean)
     : [];
+
+  if (modality === "audio") {
+    return {
+      id,
+      name,
+      type,
+      modality: "audio",
+      providerId,
+      modelFamilies: [],
+      submitUrl,
+      queryUrl,
+      uploadUrl: "",
+      resolutions: "",
+      defaultSeed: "",
+      model,
+      audio: true,
+      watermark: false,
+      promptExtend: false,
+      hasAuthorization: Boolean(raw.hasAuthorization),
+      notes,
+      tags,
+    };
+  }
 
   if (type === "autodl") {
     if (!queryUrl && submitUrl) {
@@ -1164,6 +1273,10 @@ export function migrateGenerationPolicy(raw: unknown): GenerationPolicy {
           .map((item) => String(item).trim())
           .filter(Boolean)
       : [],
+    defaultAudioRouteId:
+      typeof data.defaultAudioRouteId === "string"
+        ? data.defaultAudioRouteId.trim()
+        : "",
     draftResolution:
       typeof data.draftResolution === "string" && data.draftResolution.trim()
         ? data.draftResolution.trim()

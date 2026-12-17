@@ -2,11 +2,13 @@ export type ProjectVideoModel = "h3" | "wan" | "seedance";
 export type SupportedVideoModel = ProjectVideoModel;
 export type WanTaskMode = "first_frame" | "reference";
 export type ApiPlatformType = "autodl" | "qianwen" | "xiaoyunque";
+export type RouteModality = "video" | "audio";
 export type GenerationTier = "draft" | "final" | "manual";
 
 export interface GenerationPolicy {
   primaryRouteId: string;
   fallbackRouteIds: string[];
+  defaultAudioRouteId: string;
   draftResolution: string;
   finalResolution: string;
   maxDraftAttempts: number;
@@ -88,6 +90,8 @@ export interface ApiProfile {
   id: string;
   name: string;
   type: ApiPlatformType;
+  /** 模型类型：video 或 audio，共用所属 PlatformAccount 密钥 */
+  modality?: RouteModality;
   providerId: string;
   /** 可选提示词参考族标签（不再锁定项目） */
   modelFamilies: ProjectVideoModel[];
@@ -113,21 +117,6 @@ export interface GenerationSettings {
   activeProfileIds?: Record<string, string>;
   defaultResolution: string;
   policy?: GenerationPolicy;
-}
-
-export type AudioApiPlatformType = "autodl";
-export interface AudioApiProfile {
-  id: string;
-  name: string;
-  type: AudioApiPlatformType;
-  submitUrl: string;
-  queryUrl: string;
-  hasAuthorization: boolean;
-}
-
-export interface AudioSettings {
-  profiles: AudioApiProfile[];
-  activeProfileId: string;
 }
 
 export interface GenerationProviderBinding {
@@ -301,6 +290,8 @@ export interface MergeEpisodeResult {
 export interface CatalogRoute {
   id: string;
   name: string;
+  modality: RouteModality;
+  executable: boolean;
   platform: ApiPlatformType;
   platformLabel: string;
   providerId: string;

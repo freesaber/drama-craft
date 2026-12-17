@@ -1,4 +1,5 @@
 use crate::{
+    audio,
     episodes::{self, EpisodeManifest},
     ffmpeg,
     generation::{self, GenerationInput, GenerationRecord},
@@ -369,4 +370,38 @@ pub async fn check_balance(
         .map(String::as_str)
         .unwrap_or_default();
     xiaoyunque::query_credit_balance(&provider.base_url, token).await
+}
+
+pub async fn submit_audio(
+    root: &Path,
+    prefs: &Preferences,
+    episode: &str,
+    character_name: &str,
+    text: &str,
+    voice_ref: &str,
+    route_selector: Option<&str>,
+) -> Result<audio::AudioRecord> {
+    let (dir_name, manifest) = episodes::read_manifest(root, episode)?;
+    let policy = resolve_policy_for_episode(root, prefs, &manifest)?;
+    let (settings, _) = prefs::resolve_audio_settings(prefs, route_selector, Some(&policy))?;
+    let input = audio::AudioInput {
+        document: episodes::document_rel_path(&dir_name),
+        character_id: character_name.trim().to_owned(),
+        character_name: character_name.trim().to_owned(),
+        text: text.to_owned(),
+        voice_ref: voice_ref.to_owned(),
+        options: audio::AudioOptions::default(),
+    };
+    audio::submit(root, &settings, input).await
+}
+
+pub async fn poll_audio(
+    root: &Path,
+    prefs: &Preferences,
+    task_id: &str,
+) -> Result<audio::AudioRecord> {
+    let binding = audio::task_provider(root, task_id)?;
+    let (settings, _) =
+        prefs::resolve_audio_settings(prefs, binding.as_ref().map(|(id, _)| id.as_str()), None)?;
+    audio::poll(root, &settings, task_id).await
 }

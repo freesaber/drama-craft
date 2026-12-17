@@ -5,9 +5,14 @@ use std::collections::{HashMap, HashSet};
 
 pub const VALID_MODEL_FAMILIES: [&str; 3] = ["h3", "wan", "seedance"];
 pub const VALID_PLATFORMS: [&str; 3] = ["autodl", "qianwen", "xiaoyunque"];
+pub const VALID_MODALITIES: [&str; 2] = ["video", "audio"];
 
 fn default_platform_type() -> String {
     "autodl".into()
+}
+
+fn default_modality() -> String {
+    "video".into()
 }
 
 fn default_true() -> bool {
@@ -179,6 +184,8 @@ pub struct ApiProfile {
     pub name: String,
     #[serde(rename = "type", default = "default_platform_type")]
     pub platform_type: String,
+    #[serde(default = "default_modality")]
+    pub modality: String,
     #[serde(default)]
     pub provider_id: String,
     #[serde(default)]
@@ -210,6 +217,14 @@ pub struct ApiProfile {
 }
 
 impl ApiProfile {
+    pub fn is_audio(&self) -> bool {
+        self.modality.trim().eq_ignore_ascii_case("audio")
+    }
+
+    pub fn is_video(&self) -> bool {
+        !self.is_audio()
+    }
+
     pub fn supports_model(&self, model_family: &str) -> bool {
         let key = model_family.trim().to_ascii_lowercase();
         self.model_families
@@ -224,6 +239,7 @@ impl Default for ApiProfile {
             id: String::new(),
             name: String::new(),
             platform_type: default_platform_type(),
+            modality: default_modality(),
             provider_id: String::new(),
             model_families: Vec::new(),
             submit_url: String::new(),
@@ -269,6 +285,8 @@ pub struct GenerationPolicy {
     pub primary_route_id: String,
     #[serde(default)]
     pub fallback_route_ids: Vec<String>,
+    #[serde(default)]
+    pub default_audio_route_id: String,
     #[serde(default = "default_draft_resolution")]
     pub draft_resolution: String,
     #[serde(default = "default_final_resolution")]
@@ -290,6 +308,7 @@ impl Default for GenerationPolicy {
         Self {
             primary_route_id: String::new(),
             fallback_route_ids: Vec::new(),
+            default_audio_route_id: String::new(),
             draft_resolution: default_draft_resolution(),
             final_resolution: default_final_resolution(),
             max_draft_attempts: default_max_draft_attempts(),
@@ -308,6 +327,8 @@ pub struct GenerationPolicyOverride {
     pub primary_route_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_route_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_audio_route_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_resolution: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,6 +358,9 @@ impl GenerationPolicy {
                 .filter(|item| !item.is_empty())
                 .collect();
         }
+        if let Some(v) = &patch.default_audio_route_id {
+            out.default_audio_route_id = v.trim().to_owned();
+        }
         if let Some(v) = &patch.draft_resolution {
             if !v.trim().is_empty() {
                 out.draft_resolution = v.trim().to_owned();
@@ -365,10 +389,15 @@ impl GenerationPolicy {
         out
     }
 
-    pub fn normalize(&mut self, valid_profile_ids: &HashSet<String>, fallback_primary: &str) {
+    pub fn normalize(
+        &mut self,
+        valid_video_ids: &HashSet<String>,
+        fallback_primary: &str,
+        valid_audio_ids: &HashSet<String>,
+        fallback_audio: &str,
+    ) {
         self.primary_route_id = self.primary_route_id.trim().to_owned();
-        if !self.primary_route_id.is_empty() && !valid_profile_ids.contains(&self.primary_route_id)
-        {
+        if !self.primary_route_id.is_empty() && !valid_video_ids.contains(&self.primary_route_id) {
             self.primary_route_id.clear();
         }
         if self.primary_route_id.is_empty() && !fallback_primary.is_empty() {
@@ -380,8 +409,17 @@ impl GenerationPolicy {
         }
         self.fallback_route_ids.retain_mut(|id| {
             *id = id.trim().to_owned();
-            !id.is_empty() && valid_profile_ids.contains(id) && seen.insert(id.clone())
+            !id.is_empty() && valid_video_ids.contains(id) && seen.insert(id.clone())
         });
+        self.default_audio_route_id = self.default_audio_route_id.trim().to_owned();
+        if !self.default_audio_route_id.is_empty()
+            && !valid_audio_ids.contains(&self.default_audio_route_id)
+        {
+            self.default_audio_route_id.clear();
+        }
+        if self.default_audio_route_id.is_empty() && !fallback_audio.is_empty() {
+            self.default_audio_route_id = fallback_audio.to_owned();
+        }
         if self.draft_resolution.trim().is_empty() {
             self.draft_resolution = default_draft_resolution();
         } else {
@@ -846,11 +884,14 @@ impl Configuration {
             if self.default_resolution.is_empty() {
                 self.default_resolution = default_resolution();
             }
-            self.policy.normalize(&HashSet::new(), "");
+            let empty = HashSet::new();
+            self.policy.normalize(&empty, "", &empty, "");
             return Ok(self);
         }
 
         let mut ids = HashSet::new();
+        let mut video_ids = HashSet::new();
+        let mut audio_ids = HashSet::new();
         let mut families_by_id: HashMap<String, Vec<String>> = HashMap::new();
         for profile in &mut self.profiles {
             if profile.id != "legacy" && uuid::Uuid::parse_str(&profile.id).is_err() {
@@ -870,8 +911,72 @@ impl Configuration {
                 return Err(AppError::new("config", "请为模型配置选择有效的平台账号"));
             };
             profile.platform_type = provider_platform;
+            let raw_modality = profile.modality.trim().to_ascii_lowercase();
+            profile.modality = if raw_modality.is_empty() || raw_modality == "video" {
+                "video".into()
+            } else if raw_modality == "audio" {
+                "audio".into()
+            } else {
+                return Err(AppError::new(
+                    "config",
+                    "不支持的模型类型，可选 video 或 audio",
+                ));
+            };
 
-            // Normalize optional model_families tags (no longer locks projects).
+            profile.notes = profile.notes.trim().to_owned();
+            profile.tags = profile
+                .tags
+                .iter()
+                .map(|tag| tag.trim().to_owned())
+                .filter(|tag| !tag.is_empty())
+                .collect();
+
+            if profile.is_audio() {
+                profile.model_families.clear();
+                profile.resolutions.clear();
+                profile.default_seed.clear();
+                profile.upload_url.clear();
+                profile.prompt_extend = false;
+                profile.watermark = false;
+                profile.submit_url = profile.submit_url.trim().trim_end_matches('/').to_owned();
+                profile.query_url = profile.query_url.trim().to_owned();
+                profile.model = profile.model.trim().to_owned();
+                if profile.platform_type == "autodl" {
+                    if profile.query_url.is_empty() && !profile.submit_url.is_empty() {
+                        if let Ok(url) = reqwest::Url::parse(&profile.submit_url) {
+                            profile.query_url = format!(
+                                "{}/api/v1/comfyui/comfyui_workflow/result/{{task_id}}",
+                                url.origin().ascii_serialization()
+                            );
+                        }
+                    }
+                    validate_http_url(&profile.submit_url, "提交任务地址")?;
+                    validate_http_url(
+                        &profile.query_url.replace("{task_id}", "task-id"),
+                        "查询任务地址",
+                    )?;
+                } else {
+                    if profile.model.is_empty() {
+                        return Err(AppError::new("config", "请填写音频模型名称"));
+                    }
+                    if profile.model.chars().any(char::is_whitespace) {
+                        return Err(AppError::new("config", "模型名称不能包含空白字符"));
+                    }
+                    if !profile.submit_url.is_empty() {
+                        validate_http_url(&profile.submit_url, "提交任务地址")?;
+                    }
+                    if !profile.query_url.is_empty() {
+                        validate_http_url(
+                            &profile.query_url.replace("{task_id}", "task-id"),
+                            "查询任务地址",
+                        )?;
+                    }
+                }
+                audio_ids.insert(profile.id.clone());
+                continue;
+            }
+
+            // Normalize optional model_families tags for video routes (no longer locks projects).
             let mut normalized_families = Vec::new();
             let mut seen_families = HashSet::new();
             for raw_family in &profile.model_families {
@@ -887,13 +992,6 @@ impl Configuration {
                 }
             }
             profile.model_families = normalized_families;
-            profile.notes = profile.notes.trim().to_owned();
-            profile.tags = profile
-                .tags
-                .iter()
-                .map(|tag| tag.trim().to_owned())
-                .filter(|tag| !tag.is_empty())
-                .collect();
 
             if profile.platform_type == "autodl" {
                 migrate_legacy_endpoints(profile);
@@ -986,6 +1084,7 @@ impl Configuration {
             {
                 return Err(AppError::new("config", "默认 seed 须为整数，或留空"));
             }
+            video_ids.insert(profile.id.clone());
             families_by_id.insert(profile.id.clone(), profile.model_families.clone());
         }
 
@@ -1011,23 +1110,36 @@ impl Configuration {
             normalized_active_ids.insert(key, id.to_owned());
         }
         if !self.active_profile_id.is_empty() {
-            let Some(route_families) = families_by_id.get(&self.active_profile_id) else {
+            if !ids.contains(&self.active_profile_id) {
                 return Err(AppError::new("config", "请选择当前使用的 API 配置"));
-            };
-            for family in route_families {
-                normalized_active_ids
-                    .entry(family.clone())
-                    .or_insert_with(|| self.active_profile_id.clone());
+            }
+            if !video_ids.contains(&self.active_profile_id) {
+                self.active_profile_id.clear();
+            }
+        }
+        if !self.active_profile_id.is_empty() {
+            if let Some(route_families) = families_by_id.get(&self.active_profile_id) {
+                for family in route_families {
+                    normalized_active_ids
+                        .entry(family.clone())
+                        .or_insert_with(|| self.active_profile_id.clone());
+                }
             }
         } else if let Some(first_active) = normalized_active_ids
             .get("h3")
             .or_else(|| normalized_active_ids.get("wan"))
             .or_else(|| normalized_active_ids.get("seedance"))
+            .filter(|id| video_ids.contains(id.as_str()))
             .cloned()
         {
             self.active_profile_id = first_active;
         } else {
-            self.active_profile_id = self.profiles[0].id.clone();
+            self.active_profile_id = self
+                .profiles
+                .iter()
+                .find(|p| p.is_video())
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
         }
         for family in VALID_MODEL_FAMILIES {
             if !normalized_active_ids.contains_key(family) {
@@ -1056,7 +1168,18 @@ impl Configuration {
         } else if self.default_resolution.is_empty() {
             self.default_resolution = default_resolution();
         }
-        self.policy.normalize(&ids, &self.active_profile_id);
+        let fallback_audio = self
+            .profiles
+            .iter()
+            .find(|p| p.is_audio())
+            .map(|p| p.id.as_str())
+            .unwrap_or("");
+        self.policy.normalize(
+            &video_ids,
+            &self.active_profile_id,
+            &audio_ids,
+            fallback_audio,
+        );
         Ok(self)
     }
 }

@@ -1,7 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
-  AudioSettings,
   Candidate,
   DocumentEntry,
   EpisodeDetail,
@@ -202,17 +201,6 @@ export const api = {
     authorizations: Record<string, string>,
   ) =>
     invoke<GenerationSettings>("set_generation_settings", {
-      configuration,
-      authorizations,
-    }),
-  audioSettings: () => invoke<AudioSettings>("get_audio_settings"),
-  audioAuthorization: (profileId: string) =>
-    invoke<string>("get_audio_authorization", { profileId }),
-  setAudioSettings: (
-    configuration: AudioSettings,
-    authorizations: Record<string, string>,
-  ) =>
-    invoke<AudioSettings>("set_audio_settings", {
       configuration,
       authorizations,
     }),

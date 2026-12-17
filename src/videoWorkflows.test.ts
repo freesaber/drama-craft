@@ -120,8 +120,8 @@ describe("videoWorkflows", () => {
   });
 
   it("maps resolution between U30 and 803 without changing tier or orientation", () => {
-    const standard = AUTODL_RESOLUTION_PRESETS[0].resolutions;
-    const h3_803 = AUTODL_RESOLUTION_PRESETS[1].resolutions;
+    const standard = AUTODL_RESOLUTION_PRESETS.find((p) => p.id === "minimax_h3_zm_u30")!.resolutions;
+    const h3_803 = AUTODL_RESOLUTION_PRESETS.find((p) => p.id === "minimax_h3_803")!.resolutions;
     expect(alignResolutionOption("768p横", h3_803)).toBe("768p横(1376*768)");
     expect(alignResolutionOption("768p竖(768*1376)", standard)).toBe("768p竖");
     expect(alignResolutionOption("960p横", h3_803)).toBeNull();
