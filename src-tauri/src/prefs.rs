@@ -215,6 +215,7 @@ pub fn resolved_generation_config(
                         billing_mode: String::new(),
                         base_url: base_url.clone(),
                         has_authorization: !token.is_empty(),
+                        key_expires_at: String::new(),
                     });
                 }
                 if !token.is_empty() {

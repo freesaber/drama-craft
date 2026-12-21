@@ -499,19 +499,35 @@ fn open_directory(app: tauri::AppHandle, path: String) -> Result<()> {
 #[tauri::command]
 fn open_in_terminal(path: String) -> Result<()> {
     let path = storage::canonical_directory(&PathBuf::from(path))?;
+    let cli_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    let extended_path = cli_dir.and_then(|dir| {
+        let mut paths = vec![PathBuf::from(storage::regular_path(&dir))];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        std::env::join_paths(paths).ok()
+    });
     #[cfg(target_os = "windows")]
     {
         let directory = storage::regular_path(&path);
-        std::process::Command::new("cmd")
-            .current_dir(directory)
-            .args(["/c", "start", "", "powershell", "-NoExit"])
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.current_dir(directory);
+        if let Some(joined) = extended_path {
+            cmd.env("PATH", joined);
+        }
+        cmd.args(["/c", "start", "", "powershell", "-NoExit"])
             .spawn()
             .map_err(|e| AppError::new("terminal", e.to_string()))?;
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::process::Command::new("open")
-            .arg("-a")
+        let mut cmd = std::process::Command::new("open");
+        if let Some(joined) = extended_path {
+            cmd.env("PATH", joined);
+        }
+        cmd.arg("-a")
             .arg("Terminal")
             .arg(&path)
             .spawn()

@@ -215,14 +215,71 @@ fn ret_code_string(value: &Value) -> String {
     }
 }
 
+fn is_auth_or_expired_error(status: Option<reqwest::StatusCode>, ret: &str, errmsg: &str) -> bool {
+    if matches!(
+        status,
+        Some(reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN)
+    ) {
+        return true;
+    }
+    if matches!(ret.trim(), "401" | "403") {
+        return true;
+    }
+    let lower = errmsg.to_ascii_lowercase();
+    let auth_keywords = [
+        "expired",
+        "expire",
+        "unauthorized",
+        "unauthenticated",
+        "invalid token",
+        "token invalid",
+        "invalid key",
+        "invalid access",
+        "access key",
+        "access_key",
+        "api key",
+        "apikey",
+        "auth fail",
+        "authentication",
+        "permission denied",
+        "过期",
+        "已失效",
+        "密钥无效",
+        "密钥错误",
+        "无效密钥",
+        "鉴权",
+        "认证失败",
+        "未授权",
+        "未登录",
+        "凭证",
+    ];
+    auth_keywords.iter().any(|kw| lower.contains(kw))
+}
+
+fn format_auth_expired_message(detail: &str, log_id: &str) -> String {
+    let base = format!(
+        "小云雀 Access Key 无效或已过期（{detail}）。小云雀密钥有有效期限制（7/30/90/365 天），请前往小云雀官网【CLI/API → API】重新生成密钥，并在「模型设置 → 平台账号」中更新（可点击「查积分」验证是否生效）。"
+    );
+    if log_id.trim().is_empty() {
+        base
+    } else {
+        format!("{base}（log_id: {}）", log_id.trim())
+    }
+}
+
 pub fn format_error_message(ret: &str, errmsg: &str, log_id: &str) -> String {
     let detail = if errmsg.trim().is_empty() {
         format!("错误码 {ret}")
     } else {
         errmsg.trim().to_owned()
     };
+    if is_auth_or_expired_error(None, ret, errmsg) {
+        return format_auth_expired_message(&detail, log_id);
+    }
     let prefix = match ret {
-        "2" => format!("小云雀参数或密钥错误：{detail}"),
+        "2" => format!(
+            "小云雀参数或密钥错误：{detail}（如密钥已过期或无效，请在「模型设置 → 平台账号」点击「查积分」验证并更新 Access Key）"
+        ),
         "10" | "15" | "16010" => format!("小云雀限流：{detail}，请稍后重试"),
         "12001" | "12004" | "12005" | "12006" | "12015" => {
             format!("小云雀内容安全审核未通过：{detail}")
@@ -252,12 +309,34 @@ pub async fn envelope(response: reqwest::Response) -> Result<Value> {
                 .get("log_id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            if is_auth_or_expired_error(Some(status), &ret, errmsg) {
+                let detail = if errmsg.trim().is_empty() {
+                    status.to_string()
+                } else {
+                    errmsg.trim().to_owned()
+                };
+                return Err(AppError::new(
+                    "auth",
+                    format_auth_expired_message(&detail, log_id),
+                ));
+            }
             if !ret.is_empty() {
                 return Err(AppError::new(
                     "api",
                     format_error_message(&ret, errmsg, log_id),
                 ));
             }
+        }
+        if is_auth_or_expired_error(Some(status), "", &text) {
+            let detail = if text.trim().is_empty() {
+                status.to_string()
+            } else {
+                format!("{status}：{text}")
+            };
+            return Err(AppError::new(
+                "auth",
+                format_auth_expired_message(&detail, ""),
+            ));
         }
         return Err(AppError::new(
             "api",
@@ -276,8 +355,13 @@ pub async fn envelope(response: reqwest::Response) -> Result<Value> {
             .get("log_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let code = if is_auth_or_expired_error(None, &ret, errmsg) {
+            "auth"
+        } else {
+            "api"
+        };
         return Err(AppError::new(
-            "api",
+            code,
             format_error_message(&ret, errmsg, log_id),
         ));
     }
@@ -807,6 +891,17 @@ mod tests {
                 &mut err_conn,
                 r#"{"ret":"2","errmsg":"Ak已过期,请更换","log_id":"L2"}"#.as_bytes(),
             );
+
+            let (mut unauth_conn, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut unauth_conn);
+            let body = b"Unauthorized";
+            write!(
+                unauth_conn,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            unauth_conn.write_all(body).unwrap();
         });
 
         let base = format!("http://{addr}");
@@ -817,8 +912,15 @@ mod tests {
 
         let err = tauri::async_runtime::block_on(query_credit_balance(&base, "Bearer xyq-ak"))
             .unwrap_err();
+        assert_eq!(err.code, "auth");
         assert!(err.message.contains("Ak已过期"));
+        assert!(err.message.contains("已过期"));
         assert!(err.message.contains("L2"));
+
+        let unauth =
+            tauri::async_runtime::block_on(query_credit_balance(&base, "expired-ak")).unwrap_err();
+        assert_eq!(unauth.code, "auth");
+        assert!(unauth.message.contains("Access Key 无效或已过期"));
         server.join().unwrap();
     }
 }

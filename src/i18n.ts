@@ -242,9 +242,12 @@ export const ui = {
     xiaoyunqueQueryHint: "通常保持默认即可。",
     xiaoyunqueModelHint: "可从常用列表选择，也可直接输入平台提供的模型名称。",
     xiaoyunqueResolutionsHint:
-      "支持 480p / 720p / 1080p 及常见画幅比例，具体以所选模型为准。",
+      "对应小云雀「生成沉浸式短片视频」接口的 resolution 与 ratio 字段；官方文档注明 1080p 目前仅支持 seedance2.0_vision，其它模型请以平台实际支持为准。",
     xiaoyunque1080pWarning:
-      "当前所选模型可能不支持 1080p 分辨率，请以平台说明为准。",
+      "官方文档注明 1080p 目前仅支持 seedance2.0_vision，其它模型提交 1080p 可能会被平台拒绝。",
+    xiaoyunqueKeyExpiry: "密钥到期日期（可选，用于过期提醒）",
+    xiaoyunqueKeyExpiryHint:
+      "小云雀 Access Key 有有效期限制（7 / 30 / 90 / 365 天）。填写后到期前 3 天和已过期都会主动提醒，也可随时点「查积分」测试密钥是否仍有效。",
     checkBalance: "查积分",
     checkingBalance: "查询中…",
     balanceResult: (amount: string) => `积分 ${amount}`,

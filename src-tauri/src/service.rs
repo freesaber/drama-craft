@@ -11,6 +11,86 @@ use crate::{
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 
+fn resolution_matches_aspect(res: &str, aspect: &str) -> bool {
+    let aspect = aspect.trim().to_ascii_lowercase();
+    if aspect.is_empty() {
+        return true;
+    }
+    let lower = res.trim().to_ascii_lowercase();
+    let has_exact_ratio = lower.contains(&format!("({aspect})"))
+        || lower.contains(&format!("（{aspect}）"))
+        || lower.contains(&format!("-{aspect}"));
+    if has_exact_ratio {
+        return true;
+    }
+    match aspect.as_str() {
+        "16:9" | "横" | "landscape" => {
+            res.contains('横')
+                && !lower.contains("4:3")
+                && !lower.contains("21:9")
+                && !lower.contains("1:1")
+        }
+        "9:16" | "竖" | "portrait" => {
+            res.contains('竖') && !lower.contains("3:4") && !lower.contains("1:1")
+        }
+        _ => false,
+    }
+}
+
+fn resolution_height_rank(res: &str) -> u32 {
+    let trimmed = res.trim();
+    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        if let Ok(n) = digits.parse::<u32>() {
+            return n;
+        }
+    }
+    u32::MAX / 2
+}
+
+pub fn pick_resolution_for_tier(
+    resolutions: &[String],
+    aspect_ratio: Option<&str>,
+    tier: &str,
+    explicit_override: Option<&str>,
+    fallback: &str,
+) -> String {
+    if let Some(overridden) = explicit_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return overridden.to_owned();
+    }
+    if resolutions.is_empty() {
+        return fallback.to_owned();
+    }
+    let matched: Vec<&String> = match aspect_ratio.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(aspect) => resolutions
+            .iter()
+            .filter(|res| resolution_matches_aspect(res, aspect))
+            .collect(),
+        None => Vec::new(),
+    };
+    let pool: Vec<&String> = if matched.is_empty() {
+        resolutions.iter().collect()
+    } else {
+        matched
+    };
+    match tier {
+        "final" => pool
+            .iter()
+            .max_by_key(|res| resolution_height_rank(res))
+            .map(|s| (*s).clone())
+            .unwrap_or_else(|| fallback.to_owned()),
+        "draft" => pool
+            .iter()
+            .min_by_key(|res| resolution_height_rank(res))
+            .map(|s| (*s).clone())
+            .unwrap_or_else(|| fallback.to_owned()),
+        _ => pool
+            .first()
+            .map(|s| (*s).clone())
+            .unwrap_or_else(|| fallback.to_owned()),
+    }
+}
+
 pub fn resolve_policy_for_episode(
     root: &Path,
     prefs: &Preferences,
@@ -100,20 +180,49 @@ pub async fn submit_video(
         .duration
         .or_else(|| shot.map(|s| s.duration))
         .unwrap_or(10);
+    let (meta, _) = storage::load_project(root)?;
+    let explicit_tier_resolution = match tier {
+        "final" => manifest
+            .policy
+            .as_ref()
+            .and_then(|p| p.final_resolution.as_deref())
+            .or_else(|| {
+                meta.policy
+                    .as_ref()
+                    .and_then(|p| p.final_resolution.as_deref())
+            }),
+        "draft" => manifest
+            .policy
+            .as_ref()
+            .and_then(|p| p.draft_resolution.as_deref())
+            .or_else(|| {
+                meta.policy
+                    .as_ref()
+                    .and_then(|p| p.draft_resolution.as_deref())
+            }),
+        _ => None,
+    };
+    let shot_aspect = shot
+        .map(|s| s.aspect_ratio.as_str())
+        .filter(|s| !s.trim().is_empty());
     let resolution = req
         .resolution
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| match tier {
-            "final" => policy.final_resolution.clone(),
-            "draft" => policy.draft_resolution.clone(),
-            _ => gen_settings
-                .resolutions
-                .first()
-                .cloned()
-                .unwrap_or_else(|| policy.draft_resolution.clone()),
+        .unwrap_or_else(|| {
+            let fallback = match tier {
+                "final" => policy.final_resolution.as_str(),
+                _ => policy.draft_resolution.as_str(),
+            };
+            pick_resolution_for_tier(
+                &gen_settings.resolutions,
+                shot_aspect,
+                tier,
+                explicit_tier_resolution,
+                fallback,
+            )
         });
     let task_mode = req
         .task_mode
@@ -404,4 +513,61 @@ pub async fn poll_audio(
     let (settings, _) =
         prefs::resolve_audio_settings(prefs, binding.as_ref().map(|(id, _)| id.as_str()), None)?;
     audio::poll(root, &settings, task_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_route_resolutions_by_tier_and_aspect_ratio() {
+        let xyq: Vec<String> = vec![
+            "480p横(16:9)".into(),
+            "720p横(16:9)".into(),
+            "480p竖(9:16)".into(),
+            "720p竖(9:16)".into(),
+        ];
+        assert_eq!(
+            pick_resolution_for_tier(&xyq, Some("16:9"), "draft", None, "480p横(16:9)"),
+            "480p横(16:9)"
+        );
+        assert_eq!(
+            pick_resolution_for_tier(&xyq, Some("16:9"), "final", None, "1080p横(16:9)"),
+            "720p横(16:9)"
+        );
+        assert_eq!(
+            pick_resolution_for_tier(&xyq, Some("9:16"), "draft", None, "480p横(16:9)"),
+            "480p竖(9:16)"
+        );
+        assert_eq!(
+            pick_resolution_for_tier(&xyq, Some("9:16"), "final", None, "1080p横(16:9)"),
+            "720p竖(9:16)"
+        );
+        // Explicit project/episode override still wins when set.
+        assert_eq!(
+            pick_resolution_for_tier(
+                &xyq,
+                Some("16:9"),
+                "final",
+                Some("720p(4:3)"),
+                "1080p横(16:9)"
+            ),
+            "720p(4:3)"
+        );
+
+        let autodl: Vec<String> = vec![
+            "480p横".into(),
+            "480p竖".into(),
+            "768p横".into(),
+            "960p横".into(),
+        ];
+        assert_eq!(
+            pick_resolution_for_tier(&autodl, Some("16:9"), "draft", None, "480p横"),
+            "480p横"
+        );
+        assert_eq!(
+            pick_resolution_for_tier(&autodl, Some("16:9"), "final", None, "1080p横"),
+            "960p横"
+        );
+    }
 }

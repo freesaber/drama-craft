@@ -175,6 +175,8 @@ pub struct PlatformAccount {
     pub base_url: String,
     #[serde(default)]
     pub has_authorization: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_expires_at: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -226,6 +228,9 @@ impl ApiProfile {
     }
 
     pub fn supports_model(&self, model_family: &str) -> bool {
+        if self.is_audio() {
+            return false;
+        }
         let key = model_family.trim().to_ascii_lowercase();
         self.model_families
             .iter()
@@ -635,9 +640,8 @@ pub fn migrate_v1(
         next.schema_version = 2;
         let mut next_tokens = provider_tokens.clone();
         for profile in &mut next.profiles {
-            if profile.model_families.is_empty() {
-                profile.model_families =
-                    infer_model_families(&profile.platform_type, &profile.model);
+            if profile.is_audio() {
+                profile.model_families.clear();
             }
         }
         for provider in &mut next.providers {
@@ -677,7 +681,9 @@ pub fn migrate_v1(
         if platform == "autodl" {
             migrate_legacy_endpoints(profile);
         }
-        if profile.model_families.is_empty() {
+        if profile.is_audio() {
+            profile.model_families.clear();
+        } else if profile.model_families.is_empty() {
             profile.model_families = infer_model_families(&platform, &profile.model);
         }
 
@@ -720,6 +726,7 @@ pub fn migrate_v1(
                 billing_mode,
                 base_url,
                 has_authorization,
+                key_expires_at: String::new(),
             });
             group_to_provider.insert(group_key, id.clone());
             id
@@ -871,6 +878,15 @@ impl Configuration {
                 provider.base_url = infer_provider_endpoint(&provider.platform, "").0;
             } else {
                 validate_http_url(&provider.base_url, "平台基础地址")?;
+            }
+            provider.key_expires_at = provider.key_expires_at.trim().to_owned();
+            if !provider.key_expires_at.is_empty()
+                && chrono::NaiveDate::parse_from_str(&provider.key_expires_at, "%Y-%m-%d").is_err()
+            {
+                return Err(AppError::new(
+                    "config",
+                    "密钥到期日期格式无效，须为 YYYY-MM-DD",
+                ));
             }
             providers_by_id.insert(
                 provider.id.clone(),
@@ -1098,16 +1114,11 @@ impl Configuration {
             if id.is_empty() {
                 continue;
             }
-            let Some(route_families) = families_by_id.get(id) else {
-                return Err(AppError::new("config", "请选择有效的默认 API 配置"));
-            };
-            if !route_families.iter().any(|item| item == &key) {
-                return Err(AppError::new(
-                    "config",
-                    "默认 API 配置不支持对应的项目模型族",
-                ));
+            if let Some(route_families) = families_by_id.get(id) {
+                if route_families.iter().any(|item| item == &key) {
+                    normalized_active_ids.insert(key, id.to_owned());
+                }
             }
-            normalized_active_ids.insert(key, id.to_owned());
         }
         if !self.active_profile_id.is_empty() {
             if !ids.contains(&self.active_profile_id) {
@@ -1200,6 +1211,7 @@ mod tests {
             billing_mode: String::new(),
             base_url: "https://example.test".into(),
             has_authorization: true,
+            key_expires_at: String::new(),
         }
     }
 
@@ -1389,6 +1401,7 @@ mod tests {
             billing_mode: "payg".into(),
             base_url: "https://maas.qianwenaiapi.com/api/v1".into(),
             has_authorization: true,
+            key_expires_at: String::new(),
         };
         let xyq_provider = PlatformAccount {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1397,6 +1410,7 @@ mod tests {
             billing_mode: String::new(),
             base_url: "https://xyq.jianying.com".into(),
             has_authorization: true,
+            key_expires_at: "2027-01-20".into(),
         };
         cfg.providers.push(qianwen_provider.clone());
         cfg.providers.push(xyq_provider.clone());
@@ -1612,5 +1626,51 @@ mod tests {
             invalid.profiles[0].submit_url = url.into();
             assert!(invalid.normalize().is_err());
         }
+    }
+
+    #[test]
+    fn allows_deleting_last_video_route_while_audio_route_remains() {
+        let provider = autodl_provider();
+        let audio_id = uuid::Uuid::new_v4().to_string();
+        let audio_only = Configuration {
+            schema_version: 2,
+            providers: vec![provider.clone()],
+            profiles: vec![ApiProfile {
+                id: audio_id.clone(),
+                name: "默认音频 API".into(),
+                platform_type: "autodl".into(),
+                modality: "audio".into(),
+                provider_id: provider.id.clone(),
+                submit_url: "https://autodl.art/api/v1/comfyui/comfyui_workflow/indextts2-v1"
+                    .into(),
+                query_url: "https://autodl.art/api/v1/comfyui/comfyui_workflow/result/{task_id}"
+                    .into(),
+                has_authorization: true,
+                ..Default::default()
+            }],
+            active_profile_id: String::new(),
+            active_profile_ids: HashMap::from([("h3".into(), audio_id.clone())]),
+            default_resolution: default_resolution(),
+            policy: GenerationPolicy::default(),
+        };
+
+        let normalized = audio_only.normalize().unwrap();
+        assert_eq!(normalized.active_profile_id, "");
+        assert!(normalized.active_profile_ids.is_empty());
+        assert_eq!(normalized.policy.default_audio_route_id, audio_id);
+        assert!(!normalized.profiles[0].supports_model("h3"));
+
+        let (reloaded, _) = migrate_v1(&normalized, &HashMap::new(), &HashMap::new());
+        assert!(reloaded.profiles[0].model_families.is_empty());
+        assert!(!reloaded.profiles[0].supports_model("h3"));
+
+        let mut bad_expiry = config();
+        bad_expiry.providers[0].key_expires_at = "2027/01/20".into();
+        assert!(bad_expiry.normalize().is_err());
+
+        let mut good_expiry = config();
+        good_expiry.providers[0].key_expires_at = " 2027-01-20 ".into();
+        let ok = good_expiry.normalize().unwrap();
+        assert_eq!(ok.providers[0].key_expires_at, "2027-01-20");
     }
 }

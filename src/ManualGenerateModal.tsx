@@ -13,6 +13,7 @@ import {
   DEFAULT_GENERATION_POLICY,
   optionsFromProfile,
   providerForRoute,
+  providerKeyExpiryStatus,
   routeDisplayName,
 } from "./videoWorkflows";
 
@@ -66,6 +67,10 @@ export default function ManualGenerateModal({
 
   const [routeId, setRouteId] = useState(initialRouteId);
   const selectedRoute: ApiProfile | undefined = routes.find((r) => r.id === routeId);
+  const selectedProvider = providerForRoute(settings, selectedRoute);
+  const selectedProviderExpiry = providerKeyExpiryStatus(
+    selectedProvider?.keyExpiresAt,
+  );
   const routeOptions = useMemo(() => optionsFromProfile(selectedRoute), [selectedRoute]);
 
   const [tier, setTier] = useState<GenerationTier>("manual");
@@ -198,6 +203,28 @@ export default function ManualGenerateModal({
           </div>
         ) : (
           <form className="manual-gen-form" onSubmit={(e) => void handleSubmit(e)}>
+            {selectedProvider &&
+              (selectedProviderExpiry.state === "expired" ||
+                selectedProviderExpiry.state === "expiring") && (
+                <div className="key-expiry-banner" role="alert">
+                  <div className="key-expiry-banner-text">
+                    {selectedProviderExpiry.state === "expired"
+                      ? `当前平台账号「${selectedProvider.name}」的密钥已于 ${selectedProviderExpiry.date} 过期，提交生成可能会鉴权失败，请先更新密钥。`
+                      : selectedProviderExpiry.daysLeft === 0
+                        ? `当前平台账号「${selectedProvider.name}」的密钥将于今日（${selectedProviderExpiry.date}）到期，请及时更新。`
+                        : `当前平台账号「${selectedProvider.name}」的密钥将于 ${selectedProviderExpiry.daysLeft} 天后（${selectedProviderExpiry.date}）到期。`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSettings();
+                    }}
+                  >
+                    去更新密钥
+                  </button>
+                </div>
+              )}
             <div className="policy-grid">
               <label>
                 选择模型

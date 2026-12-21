@@ -6,9 +6,13 @@ import {
   QIANWEN_PRESETS,
   XIAOYUNQUE_PRESETS,
   activeRouteIdForModel,
+  addDaysToIsoDate,
+  audioApiProfile,
   autodlApiProfile,
   autodlPresetValues,
+  buildXiaoyunqueResolutionsJson,
   detectAutodlPreset,
+  extractXiaoyunqueResolutionMatrix,
   fillEmptyAutodlPreset,
   compactResolutionsJson,
   formatResolutionsJson,
@@ -22,8 +26,10 @@ import {
   parseResolutionsJson,
   parseXiaoyunqueResolution,
   profileForVideoBinding,
+  providerKeyExpiryStatus,
   qianwenApiProfile,
   resolutionLabelKey,
+  routeSupportsModel,
   routesForModel,
   videoApiName,
   xiaoyunqueApiProfile,
@@ -376,5 +382,72 @@ describe("videoWorkflows", () => {
     expect(restoredWan.model).toBe("happywan-prime");
     expect(restoredWan.audio).toBe(false);
     expect(restoredWan.watermark).toBe(true);
+  });
+
+  it("never treats audio routes as video routes for any model family", () => {
+    const audio = audioApiProfile(
+      "audio-1",
+      "默认音频 API",
+      "autodl",
+      "p-autodl",
+      "https://autodl.art",
+    );
+    expect(routeSupportsModel(audio, "h3")).toBe(false);
+    expect(routeSupportsModel(audio, "wan")).toBe(false);
+    expect(routeSupportsModel(audio, "seedance")).toBe(false);
+    const settings = migrateGenerationSettings({
+      activeProfileId: "",
+      activeProfileIds: {},
+      profiles: [audio as unknown as Record<string, unknown>],
+    });
+    expect(routesForModel(settings, "h3")).toEqual([]);
+    expect(activeRouteIdForModel(settings, "h3")).toBe("");
+  });
+
+  it("builds and extracts Xiaoyunque resolution x ratio matrix cleanly", () => {
+    const json = buildXiaoyunqueResolutionsJson(
+      ["480p", "720p"],
+      ["16:9", "9:16", "1:1"],
+    );
+    expect(JSON.parse(json)).toEqual([
+      "480p横(16:9)",
+      "720p横(16:9)",
+      "480p竖(9:16)",
+      "720p竖(9:16)",
+      "480p(1:1)",
+      "720p(1:1)",
+    ]);
+    expect(extractXiaoyunqueResolutionMatrix(json)).toEqual({
+      resolutions: ["480p", "720p"],
+      ratios: ["16:9", "9:16", "1:1"],
+    });
+    expect(buildXiaoyunqueResolutionsJson([], ["16:9"])).toBe("");
+  });
+
+  it("computes provider key expiry status and quick TTL dates", () => {
+    const today = new Date(2026, 11, 21); // 2026-12-21
+    expect(addDaysToIsoDate(7, today)).toBe("2026-12-28");
+    expect(addDaysToIsoDate(30, today)).toBe("2027-01-20");
+    expect(providerKeyExpiryStatus("", today)).toEqual({ state: "none" });
+    expect(providerKeyExpiryStatus("2026-12-20", today)).toEqual({
+      state: "expired",
+      date: "2026-12-20",
+      daysOverdue: 1,
+    });
+    expect(providerKeyExpiryStatus("2026-12-21", today)).toEqual({
+      state: "expiring",
+      date: "2026-12-21",
+      daysLeft: 0,
+    });
+    expect(providerKeyExpiryStatus("2026-12-24", today)).toEqual({
+      state: "expiring",
+      date: "2026-12-24",
+      daysLeft: 3,
+    });
+    expect(providerKeyExpiryStatus("2026-12-25", today)).toEqual({
+      state: "valid",
+      date: "2026-12-25",
+      daysLeft: 4,
+    });
   });
 });

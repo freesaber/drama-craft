@@ -84,6 +84,7 @@ export interface PlatformAccount {
   billingMode?: string;
   baseUrl: string;
   hasAuthorization: boolean;
+  keyExpiresAt?: string;
 }
 
 export interface ApiProfile {

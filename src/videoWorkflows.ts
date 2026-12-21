@@ -212,6 +212,9 @@ export const HAPPYWAN_MODEL_OPTIONS = [
 
 export const XIAOYUNQUE_MODEL_OPTIONS = [
   "Seedance_2.6",
+  "Seedance_2.6_Flash",
+  "Seedance_2.5_Flash",
+  "Seedance_2.5_Draft",
   "Seedance_2.5",
   "MiniMax-H3",
   "MiniMax-H3-Max",
@@ -222,6 +225,122 @@ export const XIAOYUNQUE_MODEL_OPTIONS = [
   "Seedance_2.0_mini_lite",
   "happyhorse-1.1",
 ] as const;
+
+export const XIAOYUNQUE_480P_RESOLUTIONS = [
+  "480p横(16:9)",
+  "480p竖(9:16)",
+] as const;
+
+export const XIAOYUNQUE_RESOLUTION_TIERS = ["480p", "720p", "1080p"] as const;
+export type XiaoyunqueResolutionTier =
+  (typeof XIAOYUNQUE_RESOLUTION_TIERS)[number];
+
+export const XIAOYUNQUE_RATIO_OPTIONS = [
+  { value: "16:9", label: "16:9 横屏" },
+  { value: "9:16", label: "9:16 竖屏" },
+  { value: "4:3", label: "4:3" },
+  { value: "3:4", label: "3:4" },
+  { value: "1:1", label: "1:1" },
+] as const;
+export type XiaoyunqueRatioOption =
+  (typeof XIAOYUNQUE_RATIO_OPTIONS)[number]["value"];
+
+export function formatXiaoyunqueResolutionOption(
+  resolution: XiaoyunqueResolutionTier,
+  ratio: XiaoyunqueRatioOption,
+): string {
+  if (ratio === "16:9") return `${resolution}横(16:9)`;
+  if (ratio === "9:16") return `${resolution}竖(9:16)`;
+  return `${resolution}(${ratio})`;
+}
+
+export function extractXiaoyunqueResolutionMatrix(raw: string): {
+  resolutions: XiaoyunqueResolutionTier[];
+  ratios: XiaoyunqueRatioOption[];
+} {
+  const items = tryParseResolutionsJson(raw);
+  const resSet = new Set<XiaoyunqueResolutionTier>();
+  const ratioSet = new Set<XiaoyunqueRatioOption>();
+  for (const item of items) {
+    const parsed = parseXiaoyunqueResolution(item);
+    if (!parsed) continue;
+    resSet.add(parsed.resolution);
+    if (
+      XIAOYUNQUE_RATIO_OPTIONS.some((opt) => opt.value === parsed.ratio)
+    ) {
+      ratioSet.add(parsed.ratio as XiaoyunqueRatioOption);
+    }
+  }
+  return {
+    resolutions: XIAOYUNQUE_RESOLUTION_TIERS.filter((r) => resSet.has(r)),
+    ratios: XIAOYUNQUE_RATIO_OPTIONS.map((o) => o.value).filter((r) =>
+      ratioSet.has(r),
+    ),
+  };
+}
+
+export function buildXiaoyunqueResolutionsJson(
+  resolutions: readonly XiaoyunqueResolutionTier[],
+  ratios: readonly XiaoyunqueRatioOption[],
+): string {
+  const orderedRes = XIAOYUNQUE_RESOLUTION_TIERS.filter((r) =>
+    resolutions.includes(r),
+  );
+  const orderedRatios = XIAOYUNQUE_RATIO_OPTIONS.map((o) => o.value).filter(
+    (r) => ratios.includes(r),
+  );
+  const list: string[] = [];
+  for (const ratio of orderedRatios) {
+    for (const resolution of orderedRes) {
+      list.push(formatXiaoyunqueResolutionOption(resolution, ratio));
+    }
+  }
+  return list.length ? formatResolutionsJson(list) : "";
+}
+
+export function addDaysToIsoDate(days: number, baseDate = new Date()): string {
+  const target = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() + days,
+  );
+  const y = target.getFullYear();
+  const m = String(target.getMonth() + 1).padStart(2, "0");
+  const d = String(target.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export type ProviderKeyExpiryStatus =
+  | { state: "none" }
+  | { state: "expired"; date: string; daysOverdue: number }
+  | { state: "expiring"; date: string; daysLeft: number }
+  | { state: "valid"; date: string; daysLeft: number };
+
+export function providerKeyExpiryStatus(
+  keyExpiresAt?: string | null,
+  today = new Date(),
+): ProviderKeyExpiryStatus {
+  const trimmed = (keyExpiresAt ?? "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return { state: "none" };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const expiryUtc = Date.UTC(year, month - 1, day);
+  const todayUtc = Date.UTC(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate(),
+  );
+  const diffDays = Math.round((expiryUtc - todayUtc) / 86_400_000);
+  if (diffDays < 0) {
+    return { state: "expired", date: trimmed, daysOverdue: -diffDays };
+  }
+  if (diffDays <= 3) {
+    return { state: "expiring", date: trimmed, daysLeft: diffDays };
+  }
+  return { state: "valid", date: trimmed, daysLeft: diffDays };
+}
 
 export const XIAOYUNQUE_DEFAULT_RESOLUTIONS = [
   "480p横(16:9)",
@@ -578,14 +697,42 @@ export const QIANWEN_PRESETS = [
 
 export type QianwenPreset = (typeof QIANWEN_PRESETS)[number];
 
-/** 小云雀平台沉浸式短片模型预设 */
+/** 小云雀平台沉浸式短片模型预设（对应 API 文档「3. 生成沉浸式短片视频」） */
 export const XIAOYUNQUE_PRESETS = [
   {
     id: "xyq_seedance_26",
     label: "Seedance_2.6",
     model: "Seedance_2.6",
     modelFamilies: ["seedance"] as ProjectVideoModel[],
-    resolutions: XIAOYUNQUE_1080P_RESOLUTIONS,
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_26_flash",
+    label: "Seedance_2.6_Flash（快速）",
+    model: "Seedance_2.6_Flash",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_25_flash",
+    label: "Seedance_2.5_Flash（最高 720p）",
+    model: "Seedance_2.5_Flash",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_25_draft",
+    label: "Seedance_2.5_Draft（480p 样片）",
+    model: "Seedance_2.5_Draft",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_480P_RESOLUTIONS,
+  },
+  {
+    id: "xyq_seedance_25",
+    label: "Seedance_2.5（VIP · 30图/10音）",
+    model: "Seedance_2.5",
+    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
   },
   {
     id: "xyq_minimax_h3",
@@ -609,10 +756,10 @@ export const XIAOYUNQUE_PRESETS = [
     resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
   },
   {
-    id: "xyq_seedance_25",
-    label: "Seedance_2.5（VIP · 30图/10音）",
-    model: "Seedance_2.5",
-    modelFamilies: ["seedance"] as ProjectVideoModel[],
+    id: "xyq_happyhorse_11",
+    label: "happyhorse-1.1（VIP）",
+    model: "happyhorse-1.1",
+    modelFamilies: [] as ProjectVideoModel[],
     resolutions: XIAOYUNQUE_DEFAULT_RESOLUTIONS,
   },
   {
@@ -870,6 +1017,7 @@ export function emptyPlatformAccount(
     billingMode: preset.billingMode,
     baseUrl: preset.baseUrl,
     hasAuthorization: false,
+    keyExpiresAt: "",
   };
 }
 
@@ -950,9 +1098,10 @@ export function emptyApiProfile(
 }
 
 export function routeSupportsModel(
-  profile: Pick<ApiProfile, "modelFamilies" | "type" | "model">,
+  profile: Pick<ApiProfile, "modelFamilies" | "type" | "model" | "modality">,
   modelFamily: ProjectVideoModel,
 ): boolean {
+  if (profile.modality === "audio") return false;
   const families = profile.modelFamilies?.length
     ? profile.modelFamilies
     : inferDefaultFamiliesForProfile(profile.type || "autodl", profile.model);
@@ -1256,6 +1405,7 @@ export function migratePlatformAccount(
       String(raw.baseUrl ?? "").trim().replace(/\/+$/, "") ||
       PLATFORM_ENDPOINT_PRESETS[platform][0].baseUrl,
     hasAuthorization: Boolean(raw.hasAuthorization),
+    keyExpiresAt: String(raw.keyExpiresAt ?? "").trim(),
   };
 }
 
@@ -1338,7 +1488,9 @@ export function migrateGenerationSettings(raw: unknown): GenerationSettings {
       }
     }
   }
-  const active = profiles.find((p) => p.id === data.activeProfileId);
+  const active = profiles.find(
+    (p) => p.id === data.activeProfileId && p.modality !== "audio",
+  );
   if (active) {
     for (const family of active.modelFamilies) {
       if (!activeProfileIds[family]) activeProfileIds[family] = active.id;
