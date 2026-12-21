@@ -727,12 +727,11 @@ pub fn summarize_attempts(
 pub fn check_submission_guardrails(
     root: &Path,
     selector: &str,
-    shot_id: &str,
+    _shot_id: &str,
     tier: &str,
     policy: &GenerationPolicy,
 ) -> Result<()> {
     let (dir_name, manifest) = read_manifest(root, selector)?;
-    let doc_rel = document_rel_path(&dir_name);
     let normalized_tier = tier.trim().to_ascii_lowercase();
     if policy.require_script_approval && !manifest.approvals.script.approved {
         return Err(AppError::new(
@@ -749,89 +748,73 @@ pub fn check_submission_guardrails(
             format!("分集 {dir_name} 尚未通过 Gate 2（升高清确认），请先在 DramaCraft 客户端点击「批准升高清」"),
         ));
     }
-    let records = generation::list_by_document(root, &doc_rel)?;
-    let (total_jobs, attempts) = summarize_attempts(&records);
-    if total_jobs >= policy.max_episode_jobs {
-        return Err(AppError::new(
-            "guardrail",
-            format!(
-                "分集 {dir_name} 已达到整集任务上限（{total_jobs} / {}），已阻止继续提交",
-                policy.max_episode_jobs
-            ),
-        ));
-    }
-    let shot_counts = attempts.get(shot_id).cloned().unwrap_or_default();
-    if normalized_tier == "draft" && shot_counts.draft >= policy.max_draft_attempts {
-        return Err(AppError::new(
-            "guardrail",
-            format!(
-                "{shot_id} 已达到低清重试上限（{} / {}），请停下复核提示词或由用户人工处理",
-                shot_counts.draft, policy.max_draft_attempts
-            ),
-        ));
-    }
-    if normalized_tier == "final" && shot_counts.final_tier >= policy.max_final_attempts {
-        return Err(AppError::new(
-            "guardrail",
-            format!(
-                "{shot_id} 已达到高清重试上限（{} / {}），请停下复核或由用户人工处理",
-                shot_counts.final_tier, policy.max_final_attempts
-            ),
-        ));
-    }
     Ok(())
 }
 
-/// Sync a completed generation into `manifest.json` if the shot has not yet selected a version for that tier.
+/// Sync a completed or failed generation into `manifest.json`.
 pub fn sync_generation_to_manifest(
     root: &Path,
     selector: &str,
     record: &GenerationRecord,
     contact_sheet: Option<&str>,
 ) -> Result<Option<EpisodeManifest>> {
-    let Some(local_file) = record.local_file.as_deref() else {
+    let is_failed = matches!(
+        record.status.as_str(),
+        "failed" | "cancelled" | "download_failed" | "error"
+    );
+    let local_file = record.local_file.as_deref();
+    if local_file.is_none() && !is_failed {
         return Ok(None);
-    };
+    }
     let (dir_name, mut manifest) = read_manifest(root, selector)?;
     let Some(shot) = manifest.shots.iter_mut().find(|s| s.id == record.shot_id) else {
         return Ok(None);
     };
-    let tier = record.tier.as_deref().unwrap_or("manual");
     let mut changed = false;
-    match tier {
-        "final" => {
-            if shot.selected_final.is_none() {
-                shot.selected_final = Some(local_file.to_owned());
+    if let Some(local_file) = local_file {
+        let tier = record.tier.as_deref().unwrap_or("manual");
+        match tier {
+            "final" => {
+                if shot.selected_final.is_none() {
+                    shot.selected_final = Some(local_file.to_owned());
+                }
+                shot.selected_video = Some(local_file.to_owned());
+                if shot.status != "approved" {
+                    shot.status = "final_ready".into();
+                }
+                changed = true;
             }
-            shot.selected_video = Some(local_file.to_owned());
-            if shot.status != "approved" {
-                shot.status = "final_ready".into();
+            "draft" => {
+                if shot.selected_draft.is_none() {
+                    shot.selected_draft = Some(local_file.to_owned());
+                    changed = true;
+                }
+                if shot.selected_video.is_none() {
+                    shot.selected_video = Some(local_file.to_owned());
+                    changed = true;
+                }
+                if matches!(shot.status.as_str(), "pending" | "drafting" | "failed") {
+                    shot.status = "draft_ready".into();
+                    changed = true;
+                }
             }
+            _ => {
+                if shot.selected_video.is_none() {
+                    shot.selected_video = Some(local_file.to_owned());
+                    changed = true;
+                }
+                if matches!(shot.status.as_str(), "pending" | "generating" | "failed") {
+                    shot.status = "draft_ready".into();
+                    changed = true;
+                }
+            }
+        }
+        if let Some(sheet) = contact_sheet {
+            shot.contact_sheet = Some(sheet.to_owned());
             changed = true;
         }
-        "draft" => {
-            if shot.selected_draft.is_none() {
-                shot.selected_draft = Some(local_file.to_owned());
-                changed = true;
-            }
-            if shot.selected_video.is_none() {
-                shot.selected_video = Some(local_file.to_owned());
-                changed = true;
-            }
-            if matches!(shot.status.as_str(), "pending" | "drafting") {
-                shot.status = "draft_ready".into();
-                changed = true;
-            }
-        }
-        _ => {
-            if shot.selected_video.is_none() {
-                shot.selected_video = Some(local_file.to_owned());
-                changed = true;
-            }
-        }
-    }
-    if let Some(sheet) = contact_sheet {
-        shot.contact_sheet = Some(sheet.to_owned());
+    } else if is_failed && shot.status != "approved" && shot.status != "failed" {
+        shot.status = "failed".into();
         changed = true;
     }
     if !changed {
@@ -1029,6 +1012,55 @@ mod tests {
         // Approve Gate 2 -> final passes
         set_approval(&root, "0001", "upscale", true, None).unwrap();
         check_submission_guardrails(&root, "0001-殿前归信", "S0001", "final", &policy).unwrap();
+
+        // Failed generation marks shot as failed, and subsequent success restores draft_ready
+        upsert_shot(
+            &root,
+            "0001",
+            "S0001",
+            ShotPatch {
+                title: Some("廊下接信".into()),
+                status: Some("drafting".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let failed_rec = GenerationRecord {
+            task_id: "t-fail".into(),
+            document: "episodes/0001-殿前归信/剧本.md".into(),
+            shot_id: "S0001".into(),
+            status: "failed".into(),
+            prompt: "p".into(),
+            duration: 10,
+            resolution: "480p横(16:9)".into(),
+            seed: None,
+            image_refs: vec![],
+            audio_refs: vec![],
+            remote_url: None,
+            local_file: None,
+            error: Some("api error".into()),
+            created_at: String::new(),
+            updated_at: String::new(),
+            provider: None,
+            tier: Some("draft".into()),
+            platform: None,
+            model: None,
+        };
+        let after_fail = sync_generation_to_manifest(&root, "0001", &failed_rec, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_fail.shots[0].status, "failed");
+
+        let ok_rec = GenerationRecord {
+            status: "completed".into(),
+            local_file: Some("制作/0001_S0001.mp4".into()),
+            error: None,
+            ..failed_rec
+        };
+        let after_ok = sync_generation_to_manifest(&root, "0001", &ok_rec, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_ok.shots[0].status, "draft_ready");
     }
 
     #[test]

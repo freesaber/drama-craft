@@ -171,10 +171,7 @@ export function VideoApiDialog({
     const savedPolicy = settings.policy ?? DEFAULT_GENERATION_POLICY;
     const guardrailsChanged =
       policyDraft.requireScriptApproval !== savedPolicy.requireScriptApproval ||
-      policyDraft.requireUpscaleApproval !== savedPolicy.requireUpscaleApproval ||
-      policyDraft.maxDraftAttempts !== savedPolicy.maxDraftAttempts ||
-      policyDraft.maxFinalAttempts !== savedPolicy.maxFinalAttempts ||
-      policyDraft.maxEpisodeJobs !== savedPolicy.maxEpisodeJobs;
+      policyDraft.requireUpscaleApproval !== savedPolicy.requireUpscaleApproval;
     const videoChanged =
       selectedDefaultId !== currentDefaultId ||
       (selectedDefaultId !== "" &&
@@ -589,19 +586,7 @@ export function VideoApiDialog({
                   {settings ? ui.apiProfiles.noMatchingRoutes : !error && ui.busy}
                 </p>
               )}
-              <details className="cli-info-box guardrails-box">
-                <summary>
-                  安全限制与命令行（
-                  {[
-                    policyDraft.requireScriptApproval && "确认剧本",
-                    policyDraft.requireUpscaleApproval && "确认低清",
-                  ]
-                    .filter(Boolean)
-                    .join(" + ") || "自动放行"}
-                  {" · "}低清最多 {policyDraft.maxDraftAttempts} 次 / 高清最多{" "}
-                  {policyDraft.maxFinalAttempts} 次 / 单集上限{" "}
-                  {policyDraft.maxEpisodeJobs} 次）
-                </summary>
+              <div className="cli-info-box guardrails-box">
                 <div className="guardrails-body">
                   <div className="api-editor-toggles">
                     <label className="checkbox-label">
@@ -633,65 +618,6 @@ export function VideoApiDialog({
                       自动生成高清前，需先确认低清效果
                     </label>
                   </div>
-                  <div className="guardrails-limits">
-                    <label className="guardrails-limit-item">
-                      <span>单镜低清最多重试</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={policyDraft.maxDraftAttempts}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          setPolicyDraft({
-                            ...policyDraft,
-                            maxDraftAttempts: Math.max(
-                              1,
-                              Number(event.target.value) || 1,
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="guardrails-limit-item">
-                      <span>单镜高清最多重试</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={policyDraft.maxFinalAttempts}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          setPolicyDraft({
-                            ...policyDraft,
-                            maxFinalAttempts: Math.max(
-                              1,
-                              Number(event.target.value) || 1,
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="guardrails-limit-item">
-                      <span>单集最多生成次数</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={1000}
-                        value={policyDraft.maxEpisodeJobs}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          setPolicyDraft({
-                            ...policyDraft,
-                            maxEpisodeJobs: Math.max(
-                              1,
-                              Number(event.target.value) || 1,
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
                   <div className="cli-info-body">
                     <div className="cli-info-row">
                       <span>命令行工具：</span>
@@ -715,7 +641,7 @@ export function VideoApiDialog({
                     )}
                   </div>
                 </div>
-              </details>
+              </div>
             </>
           ) : (
             <>

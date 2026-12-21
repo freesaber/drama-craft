@@ -6536,8 +6536,7 @@ input[type="radio"] {
 .guardrails-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 8px;
 }
 
 .guardrails-body .api-editor-toggles {
@@ -6553,34 +6552,8 @@ input[type="radio"] {
   font-size: 12.5px;
 }
 
-.guardrails-limits {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.modal label.guardrails-limit-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 0;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.modal label.guardrails-limit-item input {
-  width: 72px;
+.guardrails-body .cli-info-body {
   margin-top: 0;
-  padding: 4px 8px;
-  font-size: 12.5px;
-}
-
-@media (max-width: 640px) {
-  .guardrails-limits {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .cli-info-body {

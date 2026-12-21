@@ -175,6 +175,7 @@ export const ui = {
         final_ready: "高清待审",
         generating: "生成中",
         approved: "已通过",
+        failed: "生成失败",
         discarded: "已弃用",
       })[status.toLowerCase()] ?? status,
     reviewStatus: (status: string) => {

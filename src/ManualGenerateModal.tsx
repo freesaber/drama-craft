@@ -184,7 +184,7 @@ export default function ManualGenerateModal({
           <span className="pill">单镜生成</span>
         </header>
         <p className="muted">
-          手动提交仅影响本次生成，不受自动确认节点与重试次数限制，结果会保存在该镜历史版本中。
+          手动提交仅影响本次生成，不受自动确认节点限制，结果会保存在该镜历史版本中。
         </p>
 
         {!routes.length ? (

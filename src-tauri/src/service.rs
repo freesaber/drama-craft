@@ -262,8 +262,29 @@ pub async fn submit_video(
         audio_refs,
         task_mode,
     };
-    let record = generation::submit_with_tier(root, &gen_settings, input, tier).await?;
-    if record.local_file.is_some() {
+    let record = match generation::submit_with_tier(root, &gen_settings, input, tier).await {
+        Ok(record) => record,
+        Err(err) => {
+            if shot.is_some() {
+                let _ = episodes::upsert_shot(
+                    root,
+                    &dir_name,
+                    &shot_id,
+                    episodes::ShotPatch {
+                        status: Some("failed".into()),
+                        ..Default::default()
+                    },
+                );
+            }
+            return Err(err);
+        }
+    };
+    if record.local_file.is_some()
+        || matches!(
+            record.status.as_str(),
+            "failed" | "cancelled" | "download_failed" | "error"
+        )
+    {
         let _ = episodes::sync_generation_to_manifest(root, &dir_name, &record, None);
     } else if shot.is_some() {
         let next_status = match tier {
@@ -311,15 +332,14 @@ pub async fn poll_task(
     )?;
     let record = generation::poll(root, &gen_settings, task_id).await?;
     let mut contact_sheet = None;
-    if let (Some(selector), Some(local_file)) = (
-        episodes::episode_selector_from_document(&record.document),
-        record.local_file.as_deref(),
-    ) {
-        if auto_frames {
-            if let Ok(sheet) =
-                ffmpeg::extract_contact_sheet(root, &record.document, local_file, 3, 2, None)
-            {
-                contact_sheet = Some(sheet);
+    if let Some(selector) = episodes::episode_selector_from_document(&record.document) {
+        if let Some(local_file) = record.local_file.as_deref() {
+            if auto_frames {
+                if let Ok(sheet) =
+                    ffmpeg::extract_contact_sheet(root, &record.document, local_file, 3, 2, None)
+                {
+                    contact_sheet = Some(sheet);
+                }
             }
         }
         let _ = episodes::sync_generation_to_manifest(
