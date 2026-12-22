@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "./api";
 import { ui } from "./i18n";
 import ManualGenerateModal from "./ManualGenerateModal";
@@ -86,6 +87,84 @@ export default function EpisodeWorkbench({
     };
   } | null>(null);
   const [trimRef, setTrimRef] = useState<string | null>(null);
+  const [mediaRevision, setMediaRevision] = useState(0);
+  const [refAvailability, setRefAvailability] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState("");
+  const [shotCardTabs, setShotCardTabs] = useState<Record<string, "video" | "frame">>({});
+  const effectiveRefreshKey = refreshKey + mediaRevision;
+
+  async function handleReplaceShotMedia(refPath: string, isAudio = false) {
+    const filters = isAudio
+      ? [{ name: "音频", extensions: ["mp3", "wav", "m4a", "flac"] }]
+      : [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }];
+    try {
+      const picked = await open({
+        multiple: false,
+        title: `选择要覆盖的素材：${refPath.replace(/.*[/\\]/, "")}`,
+        filters,
+      });
+      if (!picked || Array.isArray(picked)) return;
+      await api.replaceProjectMedia(
+        project.handle,
+        detail.documentPath,
+        picked,
+        refPath,
+      );
+      setRefAvailability((prev) => ({ ...prev, [refPath]: true }));
+      setMediaRevision((v) => v + 1);
+      onNotify("素材已覆盖更新");
+    } catch (e) {
+      onError(errorMessage(e));
+    }
+  }
+
+  async function handleCopyShotMedia(refPath: string, key: string) {
+    try {
+      await api.copyProjectMedia(project.handle, detail.documentPath, refPath);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? "" : prev));
+      }, 1500);
+    } catch (e) {
+      onError(errorMessage(e));
+    }
+  }
+
+  async function handleCopyShotMediaBatch(refs: string[], key: string) {
+    try {
+      const count = await api.copyProjectMediaBatch(
+        project.handle,
+        detail.documentPath,
+        refs,
+      );
+      setCopiedKey(`${key}:${count}`);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev.startsWith(`${key}:`) ? "" : prev));
+      }, 1500);
+    } catch (e) {
+      onError(errorMessage(e));
+    }
+  }
+
+  async function handleRevealShotMedia(refPath: string) {
+    try {
+      await api.revealProjectMedia(project.handle, detail.documentPath, refPath);
+    } catch (e) {
+      onError(errorMessage(e));
+    }
+  }
+
+  async function handleCopyPromptText(text: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? "" : prev));
+      }, 1500);
+    } catch (e) {
+      onError(errorMessage(e));
+    }
+  }
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [scriptEditing, setScriptEditing] = useState(false);
   const [scriptDraft, setScriptDraft] = useState(detail.scriptText);
@@ -623,119 +702,416 @@ export default function EpisodeWorkbench({
 
                   {shot.summary && <p className="shot-summary">{shot.summary}</p>}
 
-                  <div className="shot-media-grid">
-                    <div className="shot-media-slot">
-                      <div className="slot-label">
-                        首帧 / 参考图（{shot.imageRefs.length}）
-                      </div>
-                      {frameRef ? (
-                        <Asset
-                          project={project}
-                          document={detail.documentPath}
-                          reference={frameRef}
-                          refreshKey={refreshKey}
-                          hero
-                        />
-                      ) : (
-                        <div className="media-placeholder">未指定首帧</div>
-                      )}
-                    </div>
-
-                    <div className="shot-media-slot">
-                      <div className="slot-label">
-                        当前选中视频
-                        {shot.selectedVideo && (
-                          <span className="slot-actions">
-                            <button
-                              type="button"
-                              className="text-button"
-                              onClick={() =>
-                                setPlayerTarget({
-                                  reference: shot.selectedVideo!,
-                                  title: `${shot.id} · ${shot.title}`,
-                                })
-                              }
-                            >
-                              放大播放
-                            </button>
-                            <button
-                              type="button"
-                              className="text-button"
-                              onClick={() => setTrimRef(shot.selectedVideo!)}
-                            >
-                              裁切
-                            </button>
-                            <button
-                              type="button"
-                              className="text-button"
-                              disabled={isBusy}
-                              onClick={() => void makeContactSheet(shot, shot.selectedVideo!)}
-                            >
-                              抽帧预览
-                            </button>
-                          </span>
-                        )}
-                      </div>
-                      {shot.selectedVideo ? (
-                        <Asset
-                          project={project}
-                          document={detail.documentPath}
-                          reference={shot.selectedVideo}
-                          refreshKey={refreshKey}
-                          hero
-                        />
-                      ) : (
-                        <div className="media-placeholder">尚未选中视频</div>
-                      )}
-                    </div>
-
-                    {shot.contactSheet && (
-                      <div className="shot-media-slot">
-                        <div className="slot-label">抽帧预览</div>
-                        <Asset
-                          project={project}
-                          document={detail.documentPath}
-                          reference={shot.contactSheet}
-                          refreshKey={refreshKey}
-                          hero
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {shot.prompt && (
-                    <details className="shot-prompt-details">
-                      <summary>查看提示词（{shot.prompt.length} 字）</summary>
-                      <pre className="prompt-pre">{shot.prompt}</pre>
-                    </details>
-                  )}
-
-                  <div className="shot-review-note">
-                    <input
-                      value={noteValue}
-                      placeholder="填写修改意见（例如：第 4 秒口型略偏，建议换备用模型重跑）"
-                      onChange={(e) =>
-                        setNoteDrafts((prev) => ({ ...prev, [shot.id]: e.target.value }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && noteDirty) {
-                          void updateShot(shot.id, { reviewNote: noteValue }, "意见已保存");
-                        }
-                      }}
-                    />
-                    {noteDirty && (
+                  <div className="shot-mode-bar">
+                    <div className="mode-switch shot-mode-switch">
                       <button
                         type="button"
-                        className="primary-button"
-                        disabled={isBusy}
+                        aria-pressed={(shotCardTabs[shot.id] ?? "video") === "video"}
                         onClick={() =>
-                          void updateShot(shot.id, { reviewNote: noteValue }, "意见已保存")
+                          setShotCardTabs((prev) => ({ ...prev, [shot.id]: "video" }))
                         }
                       >
-                        保存意见
+                        视频
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        aria-pressed={(shotCardTabs[shot.id] ?? "video") === "frame"}
+                        onClick={() =>
+                          setShotCardTabs((prev) => ({ ...prev, [shot.id]: "frame" }))
+                        }
+                      >
+                        首帧
+                      </button>
+                    </div>
                   </div>
+
+                  {(shotCardTabs[shot.id] ?? "video") === "frame" ? (
+                    <div className="shot-main-layout">
+                      <div className="shot-left-pane">
+                        <div className="shot-refs-section shot-refs-fill">
+                          <div className="slot-label">
+                            首帧参考图（{(shot.firstFrameImageRefs ?? []).length}）
+                            {(shot.firstFrameImageRefs ?? []).length > 0 && (
+                              <span className="slot-actions">
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() =>
+                                    void handleCopyShotMediaBatch(
+                                      shot.firstFrameImageRefs ?? [],
+                                      `${shot.id}:ffbatch`,
+                                    )
+                                  }
+                                >
+                                  {copiedKey.startsWith(`${shot.id}:ffbatch:`)
+                                    ? `已复制 ${copiedKey.split(":").pop()} 张`
+                                    : "全部复制"}
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                          {(shot.firstFrameImageRefs ?? []).length > 0 ? (
+                            <div className="shot-ref-grid">
+                              {(shot.firstFrameImageRefs ?? []).map((refPath, idx) => {
+                                const exists = refAvailability[refPath] !== false;
+                                const copyKey = `${shot.id}:ffimg:${idx}`;
+                                const fileName = refPath.replace(/.*[/\\]/, "");
+                                return (
+                                  <div key={refPath} className="shot-ref-card">
+                                    <div className="shot-ref-tag">
+                                      <span>图片{idx + 1}</span>
+                                      <span className="shot-ref-name" title={refPath}>
+                                        {fileName}
+                                      </span>
+                                    </div>
+                                    <div className="shot-ref-thumb">
+                                      <Asset
+                                        project={project}
+                                        document={detail.documentPath}
+                                        reference={refPath}
+                                        refreshKey={effectiveRefreshKey}
+                                        hero
+                                        compact
+                                        hideAvailableState
+                                        onAvailability={(ok) =>
+                                          setRefAvailability((prev) =>
+                                            prev[refPath] === ok
+                                              ? prev
+                                              : { ...prev, [refPath]: ok },
+                                          )
+                                        }
+                                      />
+                                    </div>
+                                    <div className="shot-ref-actions">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleReplaceShotMedia(refPath, false)}
+                                      >
+                                        {exists ? "替换" : "上传"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={!exists}
+                                        onClick={() => void handleCopyShotMedia(refPath, copyKey)}
+                                      >
+                                        {copiedKey === copyKey ? "已复制" : "复制"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleRevealShotMedia(refPath)}
+                                      >
+                                        打开
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="media-placeholder">尚未登记首帧参考图</div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shot-right-pane">
+                        <div className="shot-media-slot shot-video-slot">
+                          <div className="slot-label">
+                            首帧成图
+                            {frameRef && (
+                              <span className="slot-actions">
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() => void handleReplaceShotMedia(frameRef, false)}
+                                >
+                                  {refAvailability[frameRef] !== false ? "替换" : "上传"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  disabled={refAvailability[frameRef] === false}
+                                  onClick={() =>
+                                    void handleCopyShotMedia(frameRef, `${shot.id}:ffout`)
+                                  }
+                                >
+                                  {copiedKey === `${shot.id}:ffout` ? "已复制" : "复制"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() => void handleRevealShotMedia(frameRef)}
+                                >
+                                  打开
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                          {frameRef ? (
+                            <div className="shot-ff-preview">
+                              <Asset
+                                project={project}
+                                document={detail.documentPath}
+                                reference={frameRef}
+                                refreshKey={effectiveRefreshKey}
+                                hero
+                                compact
+                                hideAvailableState
+                                onAvailability={(ok) =>
+                                  setRefAvailability((prev) =>
+                                    prev[frameRef] === ok
+                                      ? prev
+                                      : { ...prev, [frameRef]: ok },
+                                  )
+                                }
+                              />
+                            </div>
+                          ) : (
+                            <div className="media-placeholder shot-video-placeholder">
+                              未指定首帧路径
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="shot-prompt-box">
+                          <div className="slot-label">
+                            首帧提示词（{(shot.firstFramePrompt ?? "").length} 字）
+                            {shot.firstFramePrompt && (
+                              <span className="slot-actions">
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() =>
+                                    void handleCopyPromptText(
+                                      shot.firstFramePrompt ?? "",
+                                      `${shot.id}:ffprompt`,
+                                    )
+                                  }
+                                >
+                                  {copiedKey === `${shot.id}:ffprompt`
+                                    ? "已复制"
+                                    : "复制提示词"}
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                          <pre className="prompt-pre shot-prompt-pre">
+                            {shot.firstFramePrompt || "暂无首帧提示词"}
+                          </pre>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                  <div className="shot-main-layout">
+                    <div className="shot-left-pane">
+                      <div className="shot-refs-section">
+                        <div className="slot-label">
+                          参考图片（{shot.imageRefs.length || (frameRef ? 1 : 0)}）
+                          {(shot.imageRefs.length || frameRef) && (
+                            <span className="slot-actions">
+                              <button
+                                type="button"
+                                className="text-button"
+                                onClick={() =>
+                                  void handleCopyShotMediaBatch(
+                                    shot.imageRefs.length
+                                      ? shot.imageRefs
+                                      : frameRef
+                                        ? [frameRef]
+                                        : [],
+                                    `${shot.id}:vbatch`,
+                                  )
+                                }
+                              >
+                                {copiedKey.startsWith(`${shot.id}:vbatch:`)
+                                  ? `已复制 ${copiedKey.split(":").pop()} 张`
+                                  : "全部复制"}
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        <div className="shot-ref-grid">
+                          {(shot.imageRefs.length
+                            ? shot.imageRefs
+                            : frameRef
+                              ? [frameRef]
+                              : []
+                          ).map((refPath, idx) => {
+                            const exists = refAvailability[refPath] !== false;
+                            const copyKey = `${shot.id}:img:${idx}`;
+                            const fileName = refPath.replace(/.*[/\\]/, "");
+                            return (
+                              <div key={refPath} className="shot-ref-card">
+                                <div className="shot-ref-tag">
+                                  <span>{idx === 0 ? "图1 · 首帧" : `图${idx + 1}`}</span>
+                                  <span className="shot-ref-name" title={refPath}>
+                                    {fileName}
+                                  </span>
+                                </div>
+                                <div className="shot-ref-thumb">
+                                  <Asset
+                                    project={project}
+                                    document={detail.documentPath}
+                                    reference={refPath}
+                                    refreshKey={effectiveRefreshKey}
+                                    hero
+                                    compact
+                                    hideAvailableState
+                                    onAvailability={(ok) =>
+                                      setRefAvailability((prev) =>
+                                        prev[refPath] === ok
+                                          ? prev
+                                          : { ...prev, [refPath]: ok },
+                                      )
+                                    }
+                                  />
+                                </div>
+                                <div className="shot-ref-actions">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleReplaceShotMedia(refPath, false)}
+                                  >
+                                    {exists ? "替换" : "上传"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!exists}
+                                    onClick={() => void handleCopyShotMedia(refPath, copyKey)}
+                                  >
+                                    {copiedKey === copyKey ? "已复制" : "复制"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRevealShotMedia(refPath)}
+                                  >
+                                    打开
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {shot.audioRefs.length > 0 && (
+                        <div className="shot-refs-section">
+                          <div className="slot-label">
+                            参考音色（{shot.audioRefs.length}）
+                          </div>
+                          <div className="shot-audio-list">
+                            {shot.audioRefs.map((audioPath, idx) => {
+                              const copyKey = `${shot.id}:aud:${idx}`;
+                              const fileName = audioPath.replace(/.*[/\\]/, "");
+                              return (
+                                <div key={audioPath} className="shot-audio-row">
+                                  <span className="shot-audio-label">
+                                    音频{idx + 1}
+                                  </span>
+                                  <span className="shot-audio-name" title={audioPath}>
+                                    {fileName}
+                                  </span>
+                                  <div className="shot-audio-player">
+                                    <Asset
+                                      project={project}
+                                      document={detail.documentPath}
+                                      reference={audioPath}
+                                      refreshKey={effectiveRefreshKey}
+                                      compact
+                                    />
+                                  </div>
+                                  <div className="shot-audio-actions">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyShotMedia(audioPath, copyKey)}
+                                    >
+                                      {copiedKey === copyKey ? "已复制" : "复制"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRevealShotMedia(audioPath)}
+                                    >
+                                      打开
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="shot-right-pane">
+                      <div className="shot-media-slot shot-video-slot">
+                        <div className="slot-label">
+                          当前选中视频
+                          {shot.selectedVideo && (
+                            <span className="slot-actions">
+                              <button
+                                type="button"
+                                className="text-button"
+                                onClick={() =>
+                                  setPlayerTarget({
+                                    reference: shot.selectedVideo!,
+                                    title: `${shot.id} · ${shot.title}`,
+                                  })
+                                }
+                              >
+                                放大播放
+                              </button>
+                              <button
+                                type="button"
+                                className="text-button"
+                                onClick={() => setTrimRef(shot.selectedVideo!)}
+                              >
+                                裁切
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        {shot.selectedVideo ? (
+                          <Asset
+                            project={project}
+                            document={detail.documentPath}
+                            reference={shot.selectedVideo}
+                            refreshKey={effectiveRefreshKey}
+                            hero
+                            hideAvailableState
+                          />
+                        ) : (
+                          <div className="media-placeholder shot-video-placeholder">
+                            尚未选中视频
+                          </div>
+                        )}
+                      </div>
+                      <div className="shot-prompt-box">
+                        <div className="slot-label">
+                          视频提示词（{shot.prompt.length} 字）
+                          {shot.prompt && (
+                            <span className="slot-actions">
+                              <button
+                                type="button"
+                                className="text-button"
+                                onClick={() =>
+                                  void handleCopyPromptText(
+                                    shot.prompt,
+                                    `${shot.id}:prompt`,
+                                  )
+                                }
+                              >
+                                {copiedKey === `${shot.id}:prompt`
+                                  ? "已复制"
+                                  : "复制提示词"}
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        <pre className="prompt-pre shot-prompt-pre">
+                          {shot.prompt || "暂无提示词"}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                  )}
 
                   {isExpanded && (
                     <div className="shot-history-drawer">

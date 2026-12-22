@@ -377,6 +377,8 @@ async fn dispatch(args: ParsedArgs) -> Result<()> {
                     preferred_route: args.get("--route").map(str::to_owned),
                     task_mode: args.get("--mode").map(str::to_owned),
                     first_frame: args.get("--first-frame").map(str::to_owned),
+                    first_frame_prompt: None,
+                    first_frame_image_refs: None,
                     image_refs: (!images.is_empty()).then_some(images),
                     audio_refs: (!audios.is_empty()).then_some(audios),
                     selected_draft: args.get("--select-draft").map(str::to_owned),

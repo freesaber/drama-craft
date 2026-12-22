@@ -14,6 +14,7 @@ export function Asset({
   refreshKey,
   hero = false,
   compact = false,
+  hideAvailableState = false,
   onAvailability,
 }: {
   project: Project;
@@ -22,6 +23,7 @@ export function Asset({
   refreshKey: number;
   hero?: boolean;
   compact?: boolean;
+  hideAvailableState?: boolean;
   onAvailability?: (exists: boolean) => void;
 }) {
   const [media, setMedia] = useState<Media | null>(null);
@@ -73,7 +75,7 @@ export function Asset({
       {error && <p className="warning-text">{error}</p>}
       {media && (
         <>
-          {!compact && (
+          {!compact && (!hideAvailableState || !media.exists) && (
             <span className={`asset-state ${media.exists ? "" : "missing"}`}>
               {media.exists ? ui.available : ui.missing}
             </span>
@@ -112,18 +114,6 @@ export function Asset({
               />
             ))}
           {failed && <p className="warning-text">{ui.decodeError}</p>}
-          {media.exists && (
-            <button
-              className="text-button"
-              onClick={() =>
-                void api
-                  .openMedia(project.handle, document, reference)
-                  .catch((e) => setError(errorMessage(e)))
-              }
-            >
-              {ui.openFile} ↗
-            </button>
-          )}
         </>
       )}
     </article>

@@ -199,6 +199,8 @@ export interface ShotManifest {
   preferredRoute: string;
   taskMode: string;
   firstFrame?: string | null;
+  firstFramePrompt?: string;
+  firstFrameImageRefs?: string[];
   imageRefs: string[];
   audioRefs: string[];
   selectedDraft?: string | null;

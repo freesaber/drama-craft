@@ -130,6 +130,9 @@ fn inspect_directory(path: String) -> Result<Vec<storage::Candidate>> {
 fn open_project(app: tauri::AppHandle, state: State<Sessions>, path: String) -> Result<Opened> {
     let root = storage::canonical_directory(&PathBuf::from(path))?;
     let (metadata, mut warning) = storage::load_project(&root)?;
+    let _ = app
+        .asset_protocol_scope()
+        .allow_directory(Path::new(&storage::regular_path(&root)), true);
     let handle = uuid::Uuid::new_v4().to_string();
     state
         .0
@@ -372,14 +375,19 @@ async fn extract_contact_sheet(
 
 #[tauri::command]
 fn resolve_media(
+    app: tauri::AppHandle,
     state: State<Sessions>,
     handle: String,
     document: String,
     reference: String,
 ) -> Result<storage::Media> {
-    with_root(&state, &handle, |root| {
+    let media = with_root(&state, &handle, |root| {
         storage::resolve_media(root, &document, &reference)
-    })
+    })?;
+    if let Some(path) = media.path.as_deref() {
+        let _ = app.asset_protocol_scope().allow_file(Path::new(path));
+    }
+    Ok(media)
 }
 
 #[tauri::command]
@@ -413,6 +421,383 @@ fn import_generation_media(
     with_root(&state, &handle, |root| {
         generation::import_media(root, &document, &source, &shot_id, &slot)
     })
+}
+
+#[tauri::command]
+fn replace_shared_asset(
+    state: State<Sessions>,
+    handle: String,
+    source: String,
+    relative_path: String,
+) -> Result<String> {
+    let normalized = relative_path.trim().replace('\\', "/");
+    if normalized.is_empty()
+        || !normalized.starts_with("公共素材/")
+        || normalized
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(AppError::new(
+            "media",
+            "只能替换项目 公共素材/ 目录内的文件",
+        ));
+    }
+    let src_path = Path::new(source.trim());
+    if !src_path.is_file() {
+        return Err(AppError::new("media", "所选源文件不存在"));
+    }
+    with_root(&state, &handle, |root| {
+        let mut target = root.to_path_buf();
+        for seg in normalized.split('/') {
+            target.push(seg);
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::new("media", format!("创建目标目录失败：{e}")))?;
+        }
+        std::fs::copy(src_path, &target)
+            .map_err(|e| AppError::new("media", format!("覆盖素材文件失败：{e}")))?;
+        Ok(storage::regular_path(&target))
+    })
+}
+
+fn shared_asset_target(root: &Path, relative_path: &str) -> Result<std::path::PathBuf> {
+    let normalized = relative_path.trim().replace('\\', "/");
+    if normalized.is_empty()
+        || !normalized.starts_with("公共素材/")
+        || normalized
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(AppError::new(
+            "media",
+            "只能操作项目 公共素材/ 目录内的文件",
+        ));
+    }
+    let mut target = root.to_path_buf();
+    for seg in normalized.split('/') {
+        target.push(seg);
+    }
+    Ok(target)
+}
+
+fn project_media_target(
+    root: &Path,
+    document: &str,
+    reference: &str,
+) -> Result<std::path::PathBuf> {
+    let norm_ref = reference.trim().replace('\\', "/");
+    if norm_ref.is_empty()
+        || norm_ref
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(AppError::new("media", "无效的素材路径"));
+    }
+    let mut target = root.to_path_buf();
+    if norm_ref.starts_with("公共素材/") || document.trim().is_empty() {
+        for seg in norm_ref.split('/') {
+            target.push(seg);
+        }
+    } else {
+        let norm_doc = document.trim().replace('\\', "/");
+        if norm_doc
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return Err(AppError::new("media", "无效的分集文档路径"));
+        }
+        let doc_parent = Path::new(&norm_doc)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        for comp in doc_parent.components() {
+            target.push(comp);
+        }
+        for seg in norm_ref.split('/') {
+            target.push(seg);
+        }
+    }
+    Ok(target)
+}
+
+fn copy_file_to_clipboard(path: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = path.replace('\'', "''");
+        let is_image = matches!(
+            Path::new(path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif")
+        );
+        let script = if is_image {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                 $p = '{escaped}'; \
+                 $data = New-Object System.Windows.Forms.DataObject; \
+                 $files = New-Object System.Collections.Specialized.StringCollection; \
+                 [void]$files.Add($p); \
+                 $data.SetFileDropList($files); \
+                 try {{ $img = [System.Drawing.Image]::FromFile($p); $data.SetImage($img); }} catch {{}}; \
+                 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true);"
+            )
+        } else {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $files = New-Object System.Collections.Specialized.StringCollection; \
+                 [void]$files.Add('{escaped}'); \
+                 [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
+            )
+        };
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| AppError::new("media", format!("复制文件失败：{e}")))?;
+        if !status.success() {
+            return Err(AppError::new("media", "复制文件到剪贴板失败"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err(AppError::new("media", "当前系统暂不支持直接复制文件"))
+    }
+}
+
+fn reveal_file_in_os(target: &Path) -> Result<()> {
+    let path_str = storage::regular_path(target);
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{path_str}"));
+        } else if let Some(parent) = target.parent() {
+            cmd.arg(storage::regular_path(parent));
+        } else {
+            cmd.arg(path_str);
+        }
+        cmd.spawn()
+            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = target.parent().unwrap_or(target);
+        std::process::Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn replace_project_media(
+    state: State<Sessions>,
+    handle: String,
+    document: String,
+    source: String,
+    reference: String,
+) -> Result<String> {
+    let src_path = Path::new(source.trim());
+    if !src_path.is_file() {
+        return Err(AppError::new("media", "所选源文件不存在"));
+    }
+    with_root(&state, &handle, |root| {
+        let target = project_media_target(root, &document, &reference)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::new("media", format!("创建目标目录失败：{e}")))?;
+        }
+        std::fs::copy(src_path, &target)
+            .map_err(|e| AppError::new("media", format!("覆盖素材文件失败：{e}")))?;
+        Ok(storage::regular_path(&target))
+    })
+}
+
+#[tauri::command]
+fn copy_project_media(
+    state: State<Sessions>,
+    handle: String,
+    document: String,
+    reference: String,
+) -> Result<()> {
+    let path = with_root(&state, &handle, |root| {
+        let target = project_media_target(root, &document, &reference)?;
+        if !target.is_file() {
+            return Err(AppError::new("media", "文件在本机不存在"));
+        }
+        Ok(storage::regular_path(&target))
+    })?;
+    copy_file_to_clipboard(&path)
+}
+
+#[tauri::command]
+fn copy_project_media_batch(
+    state: State<Sessions>,
+    handle: String,
+    document: String,
+    references: Vec<String>,
+) -> Result<usize> {
+    let paths = with_root(&state, &handle, |root| {
+        let mut out = Vec::new();
+        for reference in references {
+            if let Ok(target) = project_media_target(root, &document, &reference) {
+                if target.is_file() {
+                    out.push(storage::regular_path(&target));
+                }
+            }
+        }
+        Ok(out)
+    })?;
+    if paths.is_empty() {
+        return Err(AppError::new("media", "没有可复制的本地文件"));
+    }
+    if paths.len() == 1 {
+        copy_file_to_clipboard(&paths[0])?;
+        return Ok(1);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let adds = paths
+            .iter()
+            .map(|p| format!("[void]$files.Add('{}');", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $files = New-Object System.Collections.Specialized.StringCollection; \
+             {adds} \
+             [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| AppError::new("media", format!("批量复制文件失败：{e}")))?;
+        if !status.success() {
+            return Err(AppError::new("media", "批量复制文件到剪贴板失败"));
+        }
+        Ok(paths.len())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(AppError::new("media", "当前系统暂不支持批量复制文件"))
+    }
+}
+
+#[tauri::command]
+fn reveal_project_media(
+    state: State<Sessions>,
+    handle: String,
+    document: String,
+    reference: String,
+) -> Result<()> {
+    let target = with_root(&state, &handle, |root| {
+        project_media_target(root, &document, &reference)
+    })?;
+    reveal_file_in_os(&target)
+}
+
+#[tauri::command]
+fn copy_shared_asset(state: State<Sessions>, handle: String, relative_path: String) -> Result<()> {
+    let path = with_root(&state, &handle, |root| {
+        let target = shared_asset_target(root, &relative_path)?;
+        if !target.is_file() {
+            return Err(AppError::new("media", "文件在本机不存在"));
+        }
+        Ok(storage::regular_path(&target))
+    })?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = path.replace('\'', "''");
+        let is_image = matches!(
+            Path::new(&path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif")
+        );
+        let script = if is_image {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                 $p = '{escaped}'; \
+                 $data = New-Object System.Windows.Forms.DataObject; \
+                 $files = New-Object System.Collections.Specialized.StringCollection; \
+                 [void]$files.Add($p); \
+                 $data.SetFileDropList($files); \
+                 try {{ $img = [System.Drawing.Image]::FromFile($p); $data.SetImage($img); }} catch {{}}; \
+                 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true);"
+            )
+        } else {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $files = New-Object System.Collections.Specialized.StringCollection; \
+                 [void]$files.Add('{escaped}'); \
+                 [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
+            )
+        };
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| AppError::new("media", format!("复制文件失败：{e}")))?;
+        if !status.success() {
+            return Err(AppError::new("media", "复制文件到剪贴板失败"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err(AppError::new("media", "当前系统暂不支持直接复制图片文件"))
+    }
+}
+
+#[tauri::command]
+fn reveal_shared_asset(
+    state: State<Sessions>,
+    handle: String,
+    relative_path: String,
+) -> Result<()> {
+    let target = with_root(&state, &handle, |root| {
+        shared_asset_target(root, &relative_path)
+    })?;
+    let path_str = storage::regular_path(&target);
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{path_str}"));
+        } else if let Some(parent) = target.parent() {
+            cmd.arg(storage::regular_path(parent));
+        } else {
+            cmd.arg(path_str);
+        }
+        cmd.spawn()
+            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = target.parent().unwrap_or(target.as_path());
+        std::process::Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -819,6 +1204,13 @@ pub fn run() {
             resolve_media,
             open_media,
             import_generation_media,
+            replace_shared_asset,
+            copy_shared_asset,
+            reveal_shared_asset,
+            replace_project_media,
+            copy_project_media,
+            copy_project_media_batch,
+            reveal_project_media,
             get_preferences,
             remove_recent,
             rename_recent,

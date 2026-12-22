@@ -105,6 +105,10 @@ pub struct ShotManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_frame: Option<String>,
     #[serde(default)]
+    pub first_frame_prompt: String,
+    #[serde(default)]
+    pub first_frame_image_refs: Vec<String>,
+    #[serde(default)]
     pub image_refs: Vec<String>,
     #[serde(default)]
     pub audio_refs: Vec<String>,
@@ -135,6 +139,8 @@ impl Default for ShotManifest {
             preferred_route: String::new(),
             task_mode: default_task_mode(),
             first_frame: None,
+            first_frame_prompt: String::new(),
+            first_frame_image_refs: Vec::new(),
             image_refs: Vec::new(),
             audio_refs: Vec::new(),
             selected_draft: None,
@@ -159,6 +165,8 @@ pub struct ShotPatch {
     pub preferred_route: Option<String>,
     pub task_mode: Option<String>,
     pub first_frame: Option<String>,
+    pub first_frame_prompt: Option<String>,
+    pub first_frame_image_refs: Option<Vec<String>>,
     pub image_refs: Option<Vec<String>>,
     pub audio_refs: Option<Vec<String>>,
     pub selected_draft: Option<String>,
@@ -503,6 +511,16 @@ pub fn apply_shot_patch(shot: &mut ShotManifest, patch: ShotPatch) {
     }
     if let Some(v) = patch.first_frame {
         shot.first_frame = opt_string_field(v);
+    }
+    if let Some(v) = patch.first_frame_prompt {
+        shot.first_frame_prompt = v;
+    }
+    if let Some(v) = patch.first_frame_image_refs {
+        shot.first_frame_image_refs = v
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect();
     }
     if let Some(v) = patch.image_refs {
         shot.image_refs = v

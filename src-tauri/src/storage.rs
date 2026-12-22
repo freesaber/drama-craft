@@ -643,7 +643,7 @@ pub fn resolve_media(root: &Path, document: &str, reference: &str) -> Result<Med
         reference: reference.into(),
         exists: resolved.is_some(),
         revision: resolved.as_ref().and_then(|p| media_revision(p)),
-        path: resolved.map(|p| p.to_string_lossy().into_owned()),
+        path: resolved.map(|p| regular_path(&p)),
         kind: kind.into(),
     })
 }

@@ -133,6 +133,38 @@ export const api = {
       shotId,
       slot,
     }),
+  replaceSharedAsset: (handle: string, source: string, relativePath: string) =>
+    invoke<string>("replace_shared_asset", { handle, source, relativePath }),
+  copySharedAsset: (handle: string, relativePath: string) =>
+    invoke<void>("copy_shared_asset", { handle, relativePath }),
+  revealSharedAsset: (handle: string, relativePath: string) =>
+    invoke<void>("reveal_shared_asset", { handle, relativePath }),
+  replaceProjectMedia: (
+    handle: string,
+    document: string,
+    source: string,
+    reference: string,
+  ) =>
+    invoke<string>("replace_project_media", {
+      handle,
+      document,
+      source,
+      reference,
+    }),
+  copyProjectMedia: (handle: string, document: string, reference: string) =>
+    invoke<void>("copy_project_media", { handle, document, reference }),
+  copyProjectMediaBatch: (
+    handle: string,
+    document: string,
+    references: string[],
+  ) =>
+    invoke<number>("copy_project_media_batch", {
+      handle,
+      document,
+      references,
+    }),
+  revealProjectMedia: (handle: string, document: string, reference: string) =>
+    invoke<void>("reveal_project_media", { handle, document, reference }),
   trimMedia: (
     handle: string,
     document: string,
