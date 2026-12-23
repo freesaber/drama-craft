@@ -6,16 +6,7 @@ import { Asset } from "./Preview";
 import { groupSharedAssets, type SharedAssetCardItem } from "./sharedAssets";
 import type { AssetEntry, AssetType, Project, SharedAssetFile } from "./types";
 
-const CATEGORIES = [
-  "全部",
-  "角色",
-  "场景",
-  "道具",
-  "动作",
-  "贴图",
-  "音色",
-  "其他",
-] as const;
+const BASE_CATEGORIES = ["角色", "场景", "道具", "动作", "贴图"] as const;
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -70,7 +61,7 @@ export default function SharedAssetsView({
   refreshKey: number;
   onNotify: (msg: string) => void;
 }) {
-  const [category, setCategory] = useState<string>("全部");
+  const [category, setCategory] = useState<string>("角色");
   const [entries, setEntries] = useState<AssetEntry[]>([]);
   const [localRevision, setLocalRevision] = useState(0);
   const [cardTabs, setCardTabs] = useState<Record<string, "turnaround" | "model">>({});
@@ -95,12 +86,22 @@ export default function SharedAssetsView({
     };
   }, [project.handle, effectiveRefreshKey]);
 
-  const items = useMemo(() => groupSharedAssets(assets, entries), [assets, entries]);
+  const items = useMemo(
+    () => groupSharedAssets(assets, entries).filter((item) => item.category !== "音色"),
+    [assets, entries],
+  );
+
+  const categories = useMemo(() => {
+    const hasOther = items.some((a) => !BASE_CATEGORIES.includes(a.category as (typeof BASE_CATEGORIES)[number]));
+    return hasOther ? [...BASE_CATEGORIES, "其他"] : [...BASE_CATEGORIES];
+  }, [items]);
 
   const visible = useMemo(
     () =>
-      category === "全部"
-        ? items
+      category === "其他"
+        ? items.filter(
+            (item) => !BASE_CATEGORIES.includes(item.category as (typeof BASE_CATEGORIES)[number]),
+          )
         : items.filter((item) => item.category === category),
     [items, category],
   );
@@ -255,9 +256,9 @@ export default function SharedAssetsView({
     <div className="studio-page">
       <header className="studio-page-header">
         <div>
-          <h2>3D 公共资产库</h2>
+          <h2>公共资产库</h2>
           <p className="muted">
-            角色与资产支持「3视图 / 3D模型」双选项卡管理：先存三视图用于参考或图生 3D，生成后上传 .glb / .blend 并一键用 Blender 打开。
+            角色与关键道具支持「3视图 / 参考图 + 3D模型」双选项卡；场景仅作为视觉参考图，供 Codex / 反重力 编写 Three.js 舞台脚本使用。
           </p>
         </div>
         <button
@@ -271,19 +272,24 @@ export default function SharedAssetsView({
       </header>
 
       <div className="mode-switch">
-        {CATEGORIES.map((item) => (
-          <button
-            key={item}
-            type="button"
-            aria-pressed={category === item}
-            onClick={() => setCategory(item)}
-          >
-            {item}
-            {item === "全部"
-              ? ` (${items.length})`
-              : ` (${items.filter((a) => a.category === item).length})`}
-          </button>
-        ))}
+        {categories.map((item) => {
+          const count =
+            item === "其他"
+              ? items.filter(
+                  (a) => !BASE_CATEGORIES.includes(a.category as (typeof BASE_CATEGORIES)[number]),
+                ).length
+              : items.filter((a) => a.category === item).length;
+          return (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={category === item}
+              onClick={() => setCategory(item)}
+            >
+              {item} ({count})
+            </button>
+          );
+        })}
       </div>
 
       {actionError && <p className="warning-text">{actionError}</p>}

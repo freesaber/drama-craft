@@ -157,6 +157,7 @@ export function groupSharedAssets(
       };
 
     const isCharacter = entry.type === "character";
+    const needs3D = isCharacter || entry.type === "prop";
     items.push({
       key: entry.id || primaryFile.relativePath,
       category,
@@ -171,22 +172,20 @@ export function groupSharedAssets(
       thumbnail: thumbNorm || thumbFile?.relativePath,
       voiceRef,
       isCharacter,
-      hasDualTabs:
-        isCharacter ||
-        entry.type === "scene" ||
-        entry.type === "prop" ||
-        (Boolean(turnaroundFile || turnNorm) && Boolean(modelFile || modelNorm)),
+      hasDualTabs: needs3D,
     });
   }
 
-  // Pass 2: Group remaining unindexed files in 角色/场景/道具 by stem (3视图 image + 3D model + .thumb).
-  const groupableCategories = new Set(["角色", "场景", "道具"]);
+  // Pass 2: Group remaining unindexed files in 角色/道具 by stem (3视图/参考图 + 3D模型 + .thumb).
+  // Scenes stay pure visual references (no 3D model tab).
+  const groupableCategories = new Set(["角色", "道具"]);
   const groupedKeys = new Map<string, SharedAssetFile[]>();
   const standalone: SharedAssetFile[] = [];
 
   for (const f of files) {
     const norm = normalizeRelPath(f.relativePath);
     if (consumed.has(norm)) continue;
+    if (f.category === "音色") continue;
     if (groupableCategories.has(f.category) && (is3DFile(f) || f.kind === "image")) {
       const s = fileStem(f.name);
       const gk = `${f.category}::${s}`;
@@ -232,7 +231,7 @@ export function groupSharedAssets(
       thumbnail: thumbFile?.relativePath,
       voiceRef,
       isCharacter,
-      hasDualTabs: groupableCategories.has(category) || Boolean(turnaroundFile && modelFile),
+      hasDualTabs: true,
     });
 
     // If there are extra unconsumed images in the same stem group, keep them visible.

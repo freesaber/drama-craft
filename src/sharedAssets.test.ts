@@ -53,12 +53,24 @@ describe("groupSharedAssets", () => {
       voiceRef: "公共素材/音色/秦墨_参考.wav",
     });
     expect(items[1]).toMatchObject({
-      hasDualTabs: true,
+      hasDualTabs: false,
       modelRef: "公共素材/场景/王宫大殿.blend",
     });
     expect(items[1].primaryFile.relativePath).toBe("公共素材/场景/王宫大殿.blend");
     expect(items[2].hasDualTabs).toBe(false);
     expect(items[2].primaryFile.relativePath).toBe("公共素材/动作/点头.bvh");
+  });
+
+  it("enables dual tabs for props while keeping scenes reference-only and hiding standalone voices", () => {
+    const files: SharedAssetFile[] = [
+      file("公共素材/场景/王宫大殿.png", "场景", "image", "png"),
+      file("公共素材/道具/玉佩.png", "道具", "image", "png"),
+      file("公共素材/音色/旁白.mp3", "音色", "audio", "mp3"),
+    ];
+    const items = groupSharedAssets(files, []);
+    expect(items).toHaveLength(2);
+    expect(items.find((i) => i.category === "场景")?.hasDualTabs).toBe(false);
+    expect(items.find((i) => i.category === "道具")?.hasDualTabs).toBe(true);
   });
 
   it("auto-pairs unindexed turnaround image, glb model, thumbnail, and voice by stem", () => {
