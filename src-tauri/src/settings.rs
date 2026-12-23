@@ -139,7 +139,7 @@ impl ApiProfile {
         let plat = self.platform_type.trim().to_ascii_lowercase();
         if self.is_tts() {
             match plat.as_str() {
-                "autodl" | "custom" => {
+                "autodl" | "qianwen" | "custom" => {
                     if self.submit_url.trim().is_empty() {
                         "missing_endpoint"
                     } else {
@@ -279,6 +279,7 @@ impl Configuration {
         self.schema_version = SETTINGS_SCHEMA_VERSION;
         let mut provider_ids = HashSet::new();
         let mut provider_platforms = std::collections::HashMap::new();
+        let mut provider_base_urls = std::collections::HashMap::new();
         for prov in &mut self.providers {
             prov.id = prov.id.trim().to_owned();
             if uuid::Uuid::parse_str(&prov.id).is_err() {
@@ -306,6 +307,7 @@ impl Configuration {
             prov.key_expires_at = prov.key_expires_at.trim().to_owned();
             prov.has_authorization = false;
             provider_platforms.insert(prov.id.clone(), prov.platform.clone());
+            provider_base_urls.insert(prov.id.clone(), prov.base_url.clone());
         }
 
         let mut profile_ids = HashSet::new();
@@ -338,6 +340,19 @@ impl Configuration {
             profile.model = profile.model.trim().to_owned();
             profile.submit_url = profile.submit_url.trim().trim_end_matches('/').to_owned();
             profile.query_url = profile.query_url.trim().to_owned();
+            if profile.is_tts() && profile.platform_type == "qianwen" {
+                if profile.model.is_empty() {
+                    profile.model = "qwen-audio-3.1-tts-plus".into();
+                }
+                if profile.submit_url.is_empty() {
+                    let base = provider_base_urls
+                        .get(&profile.provider_id)
+                        .map(|s| s.trim_end_matches('/'))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("https://maas.qianwenaiapi.com/api/v1");
+                    profile.submit_url = format!("{base}/services/audio/tts/SpeechSynthesizer");
+                }
+            }
             profile.notes = profile.notes.trim().to_owned();
             profile.tags = profile
                 .tags

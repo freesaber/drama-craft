@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, chooseAudioFile, chooseVideoFile, errorMessage } from "./api";
+import { api, chooseVideoFile, errorMessage } from "./api";
 import { ui } from "./i18n";
 import MergeDialog from "./MergeDialog";
 import Preview, { Asset } from "./Preview";
@@ -10,7 +10,6 @@ import type {
   AssetEntry,
   BlenderConfig,
   CatalogRoute,
-  DialogueLine,
   EpisodeDetail,
   Project,
   RenderJobRecord,
@@ -82,7 +81,6 @@ export default function EpisodeWorkbench({
   const [scriptEditing, setScriptEditing] = useState(false);
   const [scriptDraft, setScriptDraft] = useState(detail.scriptText);
   const [busyShotId, setBusyShotId] = useState<string | null>(null);
-  const [batchTtsBusy, setBatchTtsBusy] = useState(false);
   const [showMergeDialog, setShowMergeDialog] = useState(false);
   const [showAddShot, setShowAddShot] = useState(false);
   const [newShotId, setNewShotId] = useState("");
@@ -196,54 +194,6 @@ export default function EpisodeWorkbench({
     }
   };
 
-  const runEpisodeTts = async () => {
-    setBatchTtsBusy(true);
-    try {
-      const recs = await api.synthesizeEpisodeTts(project.handle, detail.dirName);
-      await onReload();
-      onNotify(`已完成 ${recs.length} 句配音并自动重算分镜帧数`);
-    } catch (e) {
-      onError(errorMessage(e));
-    } finally {
-      setBatchTtsBusy(false);
-    }
-  };
-
-  const runLineTts = async (shot: ShotManifest, line: DialogueLine, force = false) => {
-    setBusyShotId(shot.id);
-    try {
-      await api.synthesizeShotTts(
-        project.handle,
-        detail.dirName,
-        shot.id,
-        line.lineId,
-        undefined,
-        force,
-      );
-      await onReload();
-      onNotify(`已更新 ${shot.id} · ${line.lineId} 配音与时长`);
-    } catch (e) {
-      onError(errorMessage(e));
-    } finally {
-      setBusyShotId(null);
-    }
-  };
-
-  const importLineAudio = async (shot: ShotManifest, line: DialogueLine) => {
-    const picked = await chooseAudioFile(`导入 ${shot.id} · ${line.lineId} 干声`);
-    if (!picked) return;
-    setBusyShotId(shot.id);
-    try {
-      await api.importLineAudio(project.handle, detail.dirName, shot.id, line.lineId, picked);
-      await onReload();
-      onNotify(`已导入 ${line.lineId} 并重算帧数与口型包络`);
-    } catch (e) {
-      onError(errorMessage(e));
-    } finally {
-      setBusyShotId(null);
-    }
-  };
-
   const importShotVideo = async (shot: ShotManifest) => {
     const picked = await chooseVideoFile(`导入 ${shot.id} 渲染结果`);
     if (!picked) return;
@@ -252,19 +202,6 @@ export default function EpisodeWorkbench({
       await api.importRenderedVideo(project.handle, detail.dirName, shot.id, picked, "final");
       await onReload();
       onNotify(`已导入 ${shot.id} 视频`);
-    } catch (e) {
-      onError(errorMessage(e));
-    } finally {
-      setBusyShotId(null);
-    }
-  };
-
-  const muxShot = async (shot: ShotManifest) => {
-    setBusyShotId(shot.id);
-    try {
-      const out = await api.muxShotDialogue(project.handle, detail.dirName, shot.id);
-      await onReload();
-      onNotify(`已混音：${out}`);
     } catch (e) {
       onError(errorMessage(e));
     } finally {
@@ -366,18 +303,12 @@ export default function EpisodeWorkbench({
             )}
           </div>
           <p className="muted">
-            分镜 {manifest.shots.length} · 配音 {readyLines}/{totalLines} 句 · 已选视频 {mergeableCount} · 渲染记录 {detail.totalRenderJobs} 条
+            分镜 {manifest.shots.length} · 对白 {totalLines} 句
+            {readyLines > 0 ? `（已配音 ${readyLines} 句）` : ""} · 已选视频 {mergeableCount} · 渲染记录 {detail.totalRenderJobs} 条
           </p>
         </div>
 
         <div className="inline-actions">
-          <button
-            type="button"
-            disabled={batchTtsBusy || totalLines === 0}
-            onClick={() => void runEpisodeTts()}
-          >
-            {batchTtsBusy ? "配音中…" : `批量配音 (${readyLines}/${totalLines})`}
-          </button>
           <button type="button" onClick={() => setShowAddShot((v) => !v)}>
             + 新增分镜
           </button>
@@ -533,13 +464,6 @@ export default function EpisodeWorkbench({
                       </button>
                       <button
                         type="button"
-                        disabled={isBusy || !shot.render.selectedVideo || shot.lines.every((l) => !l.audioFile)}
-                        onClick={() => void muxShot(shot)}
-                      >
-                        混音
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => {
                           setExpandedShot(shot.id);
                           setHistoryPreviewTaskId(null);
@@ -683,23 +607,30 @@ export default function EpisodeWorkbench({
 
                       <div className="shot-refs-section">
                         <div className="slot-label">
-                          对白与 TTS 干声（{shot.lines.length} 句）
+                          对白（{shot.lines.length} 句）
                         </div>
                         {shot.lines.length === 0 ? (
-                          <p className="muted">本镜无对白（可在 manifest.json 中添加 lines）。</p>
+                          <p className="muted">本镜无对白。</p>
                         ) : (
-                          <div className="shot-audio-list">
+                          <div className="shot-dialogue-list">
                             {shot.lines.map((line) => (
-                              <div key={line.lineId} className="shot-audio-row">
-                                <span className="shot-audio-label">
-                                  {line.lineId} · {line.speaker || line.characterId}
-                                </span>
-                                <span className="shot-audio-name" title={line.text}>
-                                  {line.text}
-                                  {line.durationSec ? ` (${line.durationSec.toFixed(2)}s)` : ""}
-                                </span>
-                                <div className="shot-audio-player">
-                                  {line.audioFile ? (
+                              <div key={line.lineId} className="shot-dialogue-item">
+                                <div className="shot-dialogue-head">
+                                  <span className="shot-dialogue-speaker">
+                                    {line.lineId} · {line.speaker || line.characterId}
+                                  </span>
+                                  {line.emotion && (
+                                    <span className="shot-dialogue-tag">{line.emotion}</span>
+                                  )}
+                                  {line.durationSec ? (
+                                    <span className="shot-dialogue-dur">
+                                      {line.durationSec.toFixed(2)}s
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="shot-dialogue-text">{line.text}</p>
+                                {line.audioFile && (
+                                  <div className="shot-audio-player">
                                     <Asset
                                       project={project}
                                       document={detail.documentPath}
@@ -707,26 +638,8 @@ export default function EpisodeWorkbench({
                                       refreshKey={refreshKey}
                                       compact
                                     />
-                                  ) : (
-                                    <span className="muted">待配音</span>
-                                  )}
-                                </div>
-                                <div className="shot-audio-actions">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => void runLineTts(shot, line, Boolean(line.audioFile))}
-                                  >
-                                    {line.audioFile ? "重配" : "配音"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => void importLineAudio(shot, line)}
-                                  >
-                                    导入
-                                  </button>
-                                </div>
+                                  </div>
+                                )}
                               </div>
                             ))}
                           </div>

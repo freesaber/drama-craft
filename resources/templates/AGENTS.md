@@ -46,7 +46,7 @@
 1. **查看当前可用配置**：先运行 `drama-craft-cli models list`（不含密钥），根据用户已配置的 `tts` 与 `render` 路由及 `adapterStatus`（`ready` / `pending_adapter`）自行判断可用接口，并查看本机 Blender 检测状态。
 2. **维护 3D 资产库**：使用 `drama-craft-cli asset upsert` 将复用的角色（如 `CHAR_QINMO`）、场景（如 `SCENE_PALACE`）、道具（如 `PROP_LETTER`）与动作（`.blend`/`.bvh`）登记到 `assets.json`，所有路径必须是项目内相对路径。
 3. **编写分集剧本与 `manifest.json`**：运行 `drama-craft-cli episode init 0001 殿前归信`，再通过 `drama-craft-cli shot upsert` 逐镜绑定场景、角色/道具、机位、台词行（`lines`）。
-4. **逐句 TTS 配音与时长反推**：运行 `drama-craft-cli tts batch --episode 0001`（或单镜 `tts submit`）。客户端会测量真实音频时长、自动反推 `startOffsetSec` 与 `frameEnd`，并生成 RMS 口型驱动 `*_lipsync.json`。相同文本/音色/参数自动命中哈希缓存跳过重复调用。
+4. **由智能体通过 CLI 自动配音与时长反推**：桌面端审片台仅展示完整对白与已生成的音频试听，不在界面手动逐句点配音。先通过 `drama-craft-cli models list` 查看用户配置的 TTS 路由（支持千问 `qwen-audio-3.1-tts-plus` 官方音色 ID `voice.voiceId` / `voiceOverride`，或 AutoDL IndexTTS2 参考音频 `voice.refPath`），建议按「同一角色连续说完的一段话」为一条对白，再运行 `drama-craft-cli tts batch --episode 0001`（或单镜 `tts submit`）。客户端会自动测量真实音频时长、反推 `startOffsetSec` 与 `frameEnd`，生成 RMS 口型驱动 `*_lipsync.json`，并按文本/音色哈希缓存避免重复扣费。
 5. **装配与渲染（本地 3.6 + 云端 GPU）**：
    - 本地无独显或老显卡（如 Intel HD 4600）请优先使用 **Blender 3.6 LTS**：做 `assemble`（打包自包含 `.blend`）或极轻量 `local_workbench` 白模预览。
    - 成品渲染优先走 **云端 GPU**（如用户手动开机的 AutoDL / RunPod / 自建节点）：

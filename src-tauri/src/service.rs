@@ -22,24 +22,44 @@ fn now_iso() -> String {
     Local::now().to_rfc3339_opts(SecondsFormat::Secs, false)
 }
 
+fn looks_like_audio_path(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.contains('/')
+        || lower.contains('\\')
+        || lower.ends_with(".wav")
+        || lower.ends_with(".mp3")
+        || lower.ends_with(".flac")
+        || lower.ends_with(".m4a")
+        || lower.ends_with(".ogg")
+}
+
 fn resolve_character_voice(
     catalog: &assets::AssetCatalog,
     line: &episodes::DialogueLine,
-) -> (String, Option<String>) {
+) -> (String, String, Option<String>) {
+    let mut ref_path = String::new();
+    let mut voice_id = String::new();
+    let mut route = None;
+    if let Some(asset) = assets::find_asset(catalog, &line.character_id) {
+        if let Some(v) = &asset.voice {
+            ref_path = v.ref_path.trim().to_owned();
+            voice_id = v.voice_id.trim().to_owned();
+            route = (!v.route_id.trim().is_empty()).then(|| v.route_id.clone());
+        }
+    }
     if let Some(ov) = line
         .voice_override
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        return (ov.trim().to_owned(), None);
-    }
-    if let Some(asset) = assets::find_asset(catalog, &line.character_id) {
-        if let Some(v) = &asset.voice {
-            let route = (!v.route_id.trim().is_empty()).then(|| v.route_id.clone());
-            return (v.ref_path.clone(), route);
+        if looks_like_audio_path(ov) {
+            ref_path = ov.to_owned();
+        } else {
+            voice_id = ov.to_owned();
         }
     }
-    (String::new(), None)
+    (ref_path, voice_id, route)
 }
 
 pub async fn synthesize_shot(
@@ -74,7 +94,7 @@ pub async fn synthesize_shot(
 
     let mut out = Vec::new();
     for line in &targets {
-        let (voice_ref, asset_route) = resolve_character_voice(&catalog, line);
+        let (voice_ref, voice_id, asset_route) = resolve_character_voice(&catalog, line);
         let route_sel = route_override.or(asset_route.as_deref());
         let rec = tts::synthesize_line(
             root,
@@ -84,6 +104,7 @@ pub async fn synthesize_shot(
                 shot_id,
                 line,
                 voice_ref: &voice_ref,
+                voice_id: &voice_id,
                 route_selector: route_sel,
                 fps: shot.timing.fps,
                 force,

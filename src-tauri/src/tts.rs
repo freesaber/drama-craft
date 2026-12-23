@@ -39,20 +39,72 @@ pub fn line_audio_hash(
     format!("{:x}", hasher.finalize())
 }
 
-fn build_client(authorization: &str) -> Result<Client> {
+fn normalize_auth_header(platform: &str, authorization: &str) -> String {
+    let trimmed = authorization.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if platform.eq_ignore_ascii_case("qianwen")
+        && !trimmed.contains(char::is_whitespace)
+        && !trimmed.to_ascii_lowercase().starts_with("bearer ")
+    {
+        return format!("Bearer {trimmed}");
+    }
+    trimmed.to_owned()
+}
+
+fn build_client(platform: &str, authorization: &str) -> Result<Client> {
     let mut headers = header::HeaderMap::new();
-    if !authorization.trim().is_empty() {
+    let auth = normalize_auth_header(platform, authorization);
+    if !auth.is_empty() {
         headers.insert(
             header::AUTHORIZATION,
-            header::HeaderValue::from_str(authorization.trim())
+            header::HeaderValue::from_str(&auth)
                 .map_err(|_| AppError::new("config", "Authorization 内容无效"))?,
         );
     }
     Client::builder()
         .default_headers(headers)
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| AppError::new("network", e.to_string()))
+}
+
+fn build_plain_download_client() -> Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| AppError::new("network", e.to_string()))
+}
+
+fn looks_like_file_path(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.contains('/')
+        || lower.contains('\\')
+        || lower.ends_with(".wav")
+        || lower.ends_with(".mp3")
+        || lower.ends_with(".flac")
+        || lower.ends_with(".m4a")
+        || lower.ends_with(".ogg")
+}
+
+fn normalize_qianwen_audio_url(raw: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(raw.trim())
+        .map_err(|_| AppError::new("api", "千问返回的音频地址无效"))?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let is_loopback = host == "127.0.0.1" || host == "localhost";
+    if !is_loopback && parsed.scheme() == "http" {
+        let mut upgraded = parsed.clone();
+        let _ = upgraded.set_scheme("https");
+        return Ok(upgraded.to_string());
+    }
+    if !matches!(parsed.scheme(), "https" | "http") || (!is_loopback && parsed.scheme() != "https")
+    {
+        return Err(AppError::new("api", "千问返回的音频地址须为 HTTPS"));
+    }
+    Ok(parsed.to_string())
 }
 
 fn resolve_query_url(template: &str, task_id: &str) -> String {
@@ -234,6 +286,7 @@ pub struct SynthesizeLineRequest<'a> {
     pub shot_id: &'a str,
     pub line: &'a DialogueLine,
     pub voice_ref: &'a str,
+    pub voice_id: &'a str,
     pub route_selector: Option<&'a str>,
     pub fps: u32,
     pub force: bool,
@@ -254,9 +307,27 @@ pub async fn synthesize_line(
 
     let resolved = prefs::resolve_tts_route(prefs, req.route_selector)?;
     let profile = &resolved.profile;
+    let effective_voice_key = if profile.platform_type.eq_ignore_ascii_case("qianwen") {
+        let candidate = if !req.voice_id.trim().is_empty() {
+            req.voice_id.trim()
+        } else {
+            req.voice_ref.trim()
+        };
+        if candidate.is_empty() || looks_like_file_path(candidate) {
+            return Err(AppError::new(
+                "input",
+                "千问 TTS 需在角色资产 voice.voiceId 或台词 voiceOverride 中指定官方音色 ID（如 longanhuan_v3.1）",
+            ));
+        }
+        candidate.to_owned()
+    } else if !req.voice_id.trim().is_empty() && req.voice_ref.trim().is_empty() {
+        req.voice_id.trim().to_owned()
+    } else {
+        req.voice_ref.trim().to_owned()
+    };
     let hash = line_audio_hash(
         text,
-        req.voice_ref,
+        &effective_voice_key,
         req.line.speed,
         &req.line.emotion,
         &profile.id,
@@ -367,14 +438,36 @@ pub async fn synthesize_line(
     }
 
     let started = Instant::now();
-    let client = build_client(&resolved.authorization)?;
-    let voice_payload = if req.voice_ref.trim().is_empty() {
+    let client = build_client(&profile.platform_type, &resolved.authorization)?;
+    let is_qianwen = profile.platform_type.eq_ignore_ascii_case("qianwen");
+    let voice_payload = if is_qianwen || req.voice_ref.trim().is_empty() {
         String::new()
     } else {
         audio_data_uri(root, &doc_rel, req.voice_ref)?
     };
 
-    let body = if profile.platform_type.eq_ignore_ascii_case("autodl") {
+    let body = if is_qianwen {
+        let model = if profile.model.trim().is_empty() {
+            "qwen-audio-3.1-tts-plus"
+        } else {
+            profile.model.trim()
+        };
+        let mut input = json!({
+            "voice": effective_voice_key,
+            "text": text,
+            "format": "wav",
+            "sample_rate": 48000,
+            "rate": req.line.speed,
+            "seed": 42,
+        });
+        if !req.line.emotion.trim().is_empty() {
+            input["instruction"] = json!(req.line.emotion.trim());
+        }
+        json!({
+            "model": model,
+            "input": input,
+        })
+    } else if profile.platform_type.eq_ignore_ascii_case("autodl") {
         if voice_payload.is_empty() {
             return Err(AppError::new(
                 "input",
@@ -401,7 +494,7 @@ pub async fn synthesize_line(
             "model": profile.model,
             "text": text,
             "speaker": req.line.speaker,
-            "voice": req.voice_ref,
+            "voice": if !req.voice_id.trim().is_empty() { req.voice_id.trim() } else { req.voice_ref.trim() },
             "voice_audio": voice_payload,
             "speed": req.line.speed,
             "emotion": req.line.emotion,
@@ -514,9 +607,94 @@ pub async fn synthesize_line(
     if !code.is_empty() && !code.eq_ignore_ascii_case("success") {
         return Err(AppError::new(
             "api",
-            value.get("msg").and_then(Value::as_str).unwrap_or(code),
+            value
+                .get("message")
+                .or_else(|| value.get("msg"))
+                .and_then(Value::as_str)
+                .unwrap_or(code),
         ));
     }
+
+    // Qianwen SpeechSynthesizer returns `output.audio.url` synchronously; download without leaking Bearer token.
+    if is_qianwen {
+        let raw_audio_url = value
+            .get("output")
+            .and_then(|o| o.get("audio"))
+            .and_then(|a| a.get("url"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::new(
+                    "api",
+                    format!("千问 TTS 响应缺少 output.audio.url：{raw_text}"),
+                )
+            })?;
+        let audio_url = normalize_qianwen_audio_url(raw_audio_url)?;
+        let dl_client = build_plain_download_client()?;
+        let bytes = download_audio_bytes(&dl_client, &audio_url).await?;
+        let local_rel = save_audio_bytes(
+            root,
+            &dir_name,
+            req.shot_id,
+            &req.line.line_id,
+            hash8,
+            "wav",
+            &bytes,
+        )?;
+        let (duration, lip_sync) = finalize_line_audio(
+            root,
+            &dir_name,
+            req.shot_id,
+            &req.line.line_id,
+            &local_rel,
+            req.fps,
+        );
+        let task_id = value
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("qwen-{}", Uuid::new_v4().simple()));
+        let stamp = now_iso();
+        let rec = TtsJobRecord {
+            task_id,
+            document: doc_rel,
+            shot_id: req.shot_id.to_owned(),
+            line_id: req.line.line_id.clone(),
+            character_id: req.line.character_id.clone(),
+            speaker: req.line.speaker.clone(),
+            text: text.to_owned(),
+            text_hash: hash.clone(),
+            provider_id: Some(profile.provider_id.clone()),
+            profile_id: Some(profile.id.clone()),
+            platform: Some(profile.platform_type.clone()),
+            model: Some(profile.model.clone()),
+            voice_ref: effective_voice_key,
+            submit_url: Some(profile.submit_url.clone()),
+            status: "completed".into(),
+            remote_url: Some(audio_url),
+            local_file: Some(local_rel.clone()),
+            duration_sec: duration,
+            lip_sync_file: lip_sync.clone(),
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+            error: None,
+            created_at: stamp.clone(),
+            updated_at: stamp,
+        };
+        db::insert_tts_job(root, &rec)?;
+        apply_tts_to_manifest_line(
+            root,
+            &dir_name,
+            req.shot_id,
+            &req.line.line_id,
+            Some(local_rel),
+            &hash,
+            duration,
+            lip_sync,
+            "completed",
+        )?;
+        return Ok(rec);
+    }
+
     let data = value.get("data").unwrap_or(&value);
 
     // Inline base64 audio payload
@@ -665,7 +843,7 @@ pub async fn poll_job(
         .ok_or_else(|| AppError::new("tts", "TTS 任务缺少分集归属"))?
         .to_owned();
     let resolved = prefs::resolve_tts_route(prefs, rec.profile_id.as_deref())?;
-    let client = build_client(&resolved.authorization)?;
+    let client = build_client(&resolved.profile.platform_type, &resolved.authorization)?;
 
     let mut remote_url = rec.remote_url.clone();
     let mut ext = "wav";
@@ -1044,6 +1222,7 @@ mod tests {
                 shot_id: "S0001",
                 line: &line,
                 voice_ref: "",
+                voice_id: "",
                 route_selector: None,
                 fps: 24,
                 force: false,
@@ -1065,6 +1244,142 @@ mod tests {
                 shot_id: "S0001",
                 line: &updated_line,
                 voice_ref: "",
+                voice_id: "",
+                route_selector: None,
+                fps: 24,
+                force: false,
+            },
+        ))
+        .unwrap();
+        assert!(cached.task_id.starts_with("cache-"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn synthesizes_qianwen_tts_and_downloads_audio_without_leaking_auth() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let audio_url = format!("http://{addr}/oss/clip.wav");
+        let audio_url_resp = audio_url.clone();
+        let server = thread::spawn(move || {
+            // Request 1: SpeechSynthesizer POST with auto-prefixed Bearer auth
+            let (mut s1, _) = listener.accept().unwrap();
+            let req1 = read_http(&mut s1);
+            assert!(req1.starts_with("POST /services/audio/tts/SpeechSynthesizer "));
+            assert!(req1
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-test-qwen-key"));
+            assert!(req1.contains("qwen-audio-3.1-tts-plus"));
+            assert!(req1.contains("longanhuan_v3.1"));
+            assert!(req1.contains("沉稳克制"));
+            let resp_json = json!({
+                "request_id": "req-qwen-001",
+                "usage": { "characters": 6, "input_tokens": 20, "output_tokens": 40 },
+                "output": { "audio": { "url": audio_url_resp } }
+            })
+            .to_string();
+            write_http(&mut s1, "application/json", resp_json.as_bytes());
+
+            // Request 2: OSS audio GET must NOT carry the Bearer Authorization header
+            let (mut s2, _) = listener.accept().unwrap();
+            let req2 = read_http(&mut s2);
+            assert!(req2.starts_with("GET /oss/clip.wav "));
+            assert!(!req2.to_ascii_lowercase().contains("authorization:"));
+            write_http(&mut s2, "audio/wav", b"RIFFfakeqwenwav");
+        });
+
+        let dir = tempdir().unwrap();
+        let root = storage::create_project(dir.path(), "千问试音", None, None, None).unwrap();
+        episodes::init_episode(&root, "0001", "试音").unwrap();
+        let line = DialogueLine {
+            line_id: "L01".into(),
+            character_id: "CHAR_QINMO".into(),
+            speaker: "秦墨".into(),
+            text: "封绳已经断了。".into(),
+            voice_override: None,
+            speed: 1.0,
+            emotion: "沉稳克制".into(),
+            pause_after_sec: 0.25,
+            start_offset_sec: 0.0,
+            audio_file: None,
+            audio_hash: None,
+            duration_sec: None,
+            lip_sync_file: None,
+            tts_status: "pending".into(),
+        };
+        episodes::upsert_shot(
+            &root,
+            "0001",
+            "S0001",
+            ShotPatch {
+                title: Some("开场".into()),
+                lines: Some(vec![line.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let prov_id = Uuid::new_v4().to_string();
+        let route_id = Uuid::new_v4().to_string();
+        let mut p = prefs::Preferences::default();
+        p.api_configuration = Configuration {
+            schema_version: 3,
+            providers: vec![PlatformAccount {
+                id: prov_id.clone(),
+                name: "千问账号".into(),
+                platform: "qianwen".into(),
+                base_url: format!("http://{addr}"),
+                ..Default::default()
+            }],
+            profiles: vec![ApiProfile {
+                id: route_id.clone(),
+                name: "千问 TTS".into(),
+                platform_type: "qianwen".into(),
+                modality: "tts".into(),
+                provider_id: prov_id.clone(),
+                model: "qwen-audio-3.1-tts-plus".into(),
+                submit_url: format!("http://{addr}/services/audio/tts/SpeechSynthesizer"),
+                ..Default::default()
+            }],
+            default_tts_route_id: route_id,
+            default_render_route_id: String::new(),
+        };
+        // Store bare key without "Bearer " prefix to verify auto-normalization.
+        p.provider_authorizations
+            .insert(prov_id, "sk-test-qwen-key".into());
+
+        let first = tauri::async_runtime::block_on(synthesize_line(
+            &root,
+            &p,
+            SynthesizeLineRequest {
+                episode: "0001",
+                shot_id: "S0001",
+                line: &line,
+                voice_ref: "公共素材/音色/秦墨.mp3",
+                voice_id: "longanhuan_v3.1",
+                route_selector: None,
+                fps: 24,
+                force: false,
+            },
+        ))
+        .unwrap();
+        assert_eq!(first.task_id, "req-qwen-001");
+        assert_eq!(first.status, "completed");
+        let saved = first.local_file.unwrap();
+        assert!(root.join("episodes/0001-试音").join(&saved).is_file());
+
+        // Second call hits hash cache without touching the mock server again.
+        let (_, manifest) = episodes::read_manifest(&root, "0001").unwrap();
+        let updated_line = manifest.shots[0].lines[0].clone();
+        let cached = tauri::async_runtime::block_on(synthesize_line(
+            &root,
+            &p,
+            SynthesizeLineRequest {
+                episode: "0001",
+                shot_id: "S0001",
+                line: &updated_line,
+                voice_ref: "公共素材/音色/秦墨.mp3",
+                voice_id: "longanhuan_v3.1",
                 route_selector: None,
                 fps: 24,
                 force: false,

@@ -351,7 +351,7 @@ export default function SharedAssetsView({
                         : "尚未上传 3D 模型"}
                   </div>
 
-                  <div className="shared-character-media">
+                  <div className="shared-character-media shared-media-frame">
                     {tab === "turnaround" ? (
                       item.turnaroundRef ? (
                         <Asset
@@ -372,9 +372,9 @@ export default function SharedAssetsView({
                         />
                       ) : (
                         <div className="media-placeholder">
-                          <span className="muted">
+                          <strong>
                             {item.isCharacter ? "暂无 3视图" : "暂无参考图"}
-                          </span>
+                          </strong>
                           <span className="muted">点击下方「上传」添加</span>
                         </div>
                       )
@@ -395,13 +395,13 @@ export default function SharedAssetsView({
                       </div>
                     ) : (
                       <div className="media-placeholder">
-                        <span className="muted">尚未上传 3D 模型</span>
-                        <span className="muted">可用 3视图生成 .glb / .blend 后上传</span>
+                        <strong>尚未上传 3D 模型</strong>
+                        <span className="muted">点击下方上传 .glb / .blend</span>
                       </div>
                     )}
                   </div>
 
-                  {item.isCharacter && (
+                  {item.isCharacter && tab === "turnaround" && (
                     <div
                       className="shared-character-voice"
                       title={item.voiceRef || ui.episodeData.noVoice}
@@ -457,7 +457,13 @@ export default function SharedAssetsView({
                   {f.relativePath} · {formatBytes(f.size)}
                 </div>
 
-                <div className="shared-character-media">
+                <div
+                  className={
+                    f.kind === "audio"
+                      ? "shared-character-media"
+                      : "shared-character-media shared-media-frame"
+                  }
+                >
                   {previewRef ? (
                     <Asset
                       project={project}

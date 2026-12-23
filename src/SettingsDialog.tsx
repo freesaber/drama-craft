@@ -129,6 +129,32 @@ export default function SettingsDialog({
     }));
   };
 
+  const defaultTtsForProvider = (prov: PlatformAccount) => {
+    const base = prov.baseUrl.replace(/\/+$/, "");
+    if (prov.platform === "qianwen") {
+      return {
+        name: "千问 TTS",
+        model: "qwen-audio-3.1-tts-plus",
+        submitUrl: `${base || "https://maas.qianwenaiapi.com/api/v1"}/services/audio/tts/SpeechSynthesizer`,
+        queryUrl: "",
+      };
+    }
+    if (prov.platform === "autodl") {
+      return {
+        name: "AutoDL IndexTTS2",
+        model: "indextts2-v1",
+        submitUrl: `${base}/api/v1/comfyui/comfyui_workflow/indextts2-v1`,
+        queryUrl: `${base}/api/v1/comfyui/comfyui_workflow/result/{task_id}`,
+      };
+    }
+    return {
+      name: "新 TTS 路由",
+      model: "",
+      submitUrl: "",
+      queryUrl: "",
+    };
+  };
+
   const addRoute = (modality: RouteModality) => {
     const prov = cfg.providers[0];
     if (!prov) {
@@ -137,25 +163,22 @@ export default function SettingsDialog({
       return;
     }
     const id = newId();
+    const ttsPreset = defaultTtsForProvider(prov);
     const profile: ApiProfile = {
       id,
-      name: modality === "tts" ? "新 TTS 路由" : "新云端渲染路由",
+      name: modality === "tts" ? ttsPreset.name : "新云端渲染路由",
       type: prov.platform,
       modality,
       providerId: prov.id,
-      model: modality === "tts" && prov.platform === "autodl" ? "indextts2-v1" : "",
+      model: modality === "tts" ? ttsPreset.model : "",
       submitUrl:
-        modality === "tts" && prov.platform === "autodl"
-          ? `${prov.baseUrl.replace(/\/+$/, "")}/api/v1/comfyui/comfyui_workflow/indextts2-v1`
-          : modality === "render"
-            ? `${prov.baseUrl.replace(/\/+$/, "")}/submit`
-            : "",
+        modality === "tts"
+          ? ttsPreset.submitUrl
+          : `${prov.baseUrl.replace(/\/+$/, "")}/submit`,
       queryUrl:
-        modality === "tts" && prov.platform === "autodl"
-          ? `${prov.baseUrl.replace(/\/+$/, "")}/api/v1/comfyui/comfyui_workflow/result/{task_id}`
-          : modality === "render"
-            ? `${prov.baseUrl.replace(/\/+$/, "")}/result/{task_id}`
-            : "",
+        modality === "tts"
+          ? ttsPreset.queryUrl
+          : `${prov.baseUrl.replace(/\/+$/, "")}/result/{task_id}`,
       hasAuthorization: prov.hasAuthorization,
       notes: "",
       tags: [],
@@ -472,10 +495,13 @@ export default function SettingsDialog({
                     value={prov.platform}
                     onChange={(e) => {
                       const nextPlat = e.target.value as ApiPlatformType;
-                      const preset = PLATFORM_OPTIONS.find((o) => o.id === nextPlat);
+                      const prevPreset = PLATFORM_OPTIONS.find((o) => o.id === prov.platform);
+                      const nextPreset = PLATFORM_OPTIONS.find((o) => o.id === nextPlat);
+                      const useDefaultUrl =
+                        !prov.baseUrl || prov.baseUrl === prevPreset?.defaultUrl;
                       updateProvider(prov.id, {
                         platform: nextPlat,
-                        baseUrl: prov.baseUrl || preset?.defaultUrl || "",
+                        baseUrl: useDefaultUrl ? (nextPreset?.defaultUrl ?? "") : prov.baseUrl,
                       });
                     }}
                   >
@@ -537,7 +563,7 @@ export default function SettingsDialog({
               </button>
             </div>
             <p className="muted">
-              可随时添加任意平台的 TTS 或 Blender HTTP Worker（如手动开机的 AutoDL / RunPod 实例）。千问与小云雀 TTS 路由可先登记账号与模型，待对应 HTTP 适配器接入后自动变为「可用」。
+              配好账号与路由后，Codex / 反重力 会通过 drama-craft-cli 自动调用（支持千问 TTS、AutoDL、自建 HTTP Worker），无需在客户端手动逐句配音。
             </p>
             {!cfg.profiles.length && <p className="muted">尚未添加任何路由。</p>}
             {cfg.profiles.map((route) => {
@@ -545,7 +571,8 @@ export default function SettingsDialog({
                 (route.modality === "tts" && cfg.defaultTtsRouteId === route.id) ||
                 (route.modality === "render" && cfg.defaultRenderRouteId === route.id);
               const pendingAdapter =
-                route.type === "qianwen" || route.type === "xiaoyunque";
+                route.type === "xiaoyunque" ||
+                (route.type === "qianwen" && route.modality !== "tts");
               return (
                 <div key={route.id} className="asset-card" style={{ display: "grid", gap: 8 }}>
                   <div className="inline-actions" style={{ justifyContent: "space-between" }}>
@@ -594,10 +621,17 @@ export default function SettingsDialog({
                       onChange={(e) => {
                         const prov = cfg.providers.find((p) => p.id === e.target.value);
                         if (!prov) return;
-                        updateRoute(route.id, {
+                        const patch: Partial<ApiProfile> = {
                           providerId: prov.id,
                           type: prov.platform,
-                        });
+                        };
+                        if (route.modality === "tts" && !route.submitUrl) {
+                          const preset = defaultTtsForProvider(prov);
+                          if (!route.model) patch.model = preset.model;
+                          if (preset.submitUrl) patch.submitUrl = preset.submitUrl;
+                          if (preset.queryUrl) patch.queryUrl = preset.queryUrl;
+                        }
+                        updateRoute(route.id, patch);
                       }}
                     >
                       {cfg.providers.map((p) => (

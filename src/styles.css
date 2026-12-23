@@ -6455,10 +6455,57 @@ input[type="radio"] {
   font-size: 11px;
 }
 
-.shot-audio-list {
+.shot-audio-list,
+.shot-dialogue-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.shot-dialogue-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+}
+
+.shot-dialogue-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shot-dialogue-speaker {
+  font-weight: 600;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.shot-dialogue-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.shot-dialogue-dur {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.shot-dialogue-text {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--text-primary);
+  word-break: break-word;
 }
 
 .shot-audio-row {
@@ -6894,13 +6941,14 @@ input[type="radio"] {
   padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
   display: flex;
-  gap: 8px;
+  gap: 6px;
 }
 
 .shared-asset-actions button {
   flex: 1;
-  padding: 5px 10px;
+  padding: 5px 6px;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .shared-character-head {
@@ -6922,6 +6970,49 @@ input[type="radio"] {
   flex-shrink: 0;
 }
 
+.shared-media-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+
+.shared-media-frame .lazy-asset,
+.shared-media-frame .asset-card {
+  width: 100%;
+  height: 100%;
+}
+
+.shared-media-frame img,
+.shared-media-frame video {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
+
+.shared-character-media .media-placeholder {
+  aspect-ratio: auto;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  gap: 4px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.shared-character-media .media-placeholder strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.shared-character-media .media-placeholder span {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 .shared-character-media .asset-card,
 .shared-character-voice .asset-card {
   padding: 0;
@@ -6940,6 +7031,10 @@ input[type="radio"] {
   color: var(--text-muted);
   min-height: 44px;
   justify-content: center;
+}
+
+.shared-character-voice + .shared-asset-actions {
+  margin-top: 4px;
 }
 
 .shared-character-voice-label {
