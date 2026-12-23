@@ -547,10 +547,26 @@ pub fn merge_episode(
     let (_, ep_dir) = episodes::resolve_episode_dir(root, &dir_name)?;
     let doc_rel = episodes::document_rel_path(&dir_name);
     let clips: Vec<String> = if let Some(list) = explicit_videos.filter(|v| !v.is_empty()) {
-        list.iter()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect()
+        let mut collected = Vec::new();
+        for raw in list {
+            let sel = raw.trim();
+            if sel.is_empty() {
+                continue;
+            }
+            if auto_mux && !sel.ends_with("_muxed.mp4") {
+                if let Some(shot) = manifest.shots.iter().find(|s| {
+                    s.render.selected_video.as_deref() == Some(sel)
+                        && s.lines.iter().any(|l| l.audio_file.is_some())
+                }) {
+                    if let Ok(muxed) = mux_shot_dialogue(root, &dir_name, &shot.id, Some(sel)) {
+                        collected.push(muxed);
+                        continue;
+                    }
+                }
+            }
+            collected.push(sel.to_owned());
+        }
+        collected
     } else {
         let mut collected = Vec::new();
         for shot in &manifest.shots {
@@ -583,7 +599,12 @@ pub fn merge_episode(
         ));
     }
     let version = episodes::next_final_version(&manifest, &ep_dir);
-    let filename = format!("成片_v{version:02}.mp4");
+    let now = Local::now();
+    let timestamp = now.format("%Y%m%d-%H%M%S").to_string();
+    let mut filename = format!("成片_{timestamp}.mp4");
+    if ep_dir.join(&filename).exists() {
+        filename = format!("成片_{timestamp}-{}.mp4", now.format("%3f"));
+    }
     ffmpeg::concat_episode_videos(root, &doc_rel, &clips, &filename)?;
     let updated = episodes::record_final_export(root, &dir_name, version, &filename, note)?;
     Ok(MergeEpisodeResult {

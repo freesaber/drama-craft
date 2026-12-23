@@ -2,12 +2,27 @@ import type { AssetEntry, SharedAssetFile } from "./types";
 
 export interface SharedAssetCardItem {
   key: string;
-  file: SharedAssetFile;
   category: string;
+  title: string;
+  stem: string;
   entry?: AssetEntry;
-  voiceRef?: string;
+  /** Primary file used for sorting / fallback info */
+  primaryFile: SharedAssetFile;
+  /** 3-view / concept turnaround image file (png/jpg/webp, excluding .thumb.*) */
+  turnaroundFile?: SharedAssetFile;
+  /** Explicit turnaround path from assets.json (may point to an uncreated file or external) */
+  turnaroundRef?: string;
+  /** 3D model / motion file (.blend/.glb/.fbx/.obj/.bvh) */
+  modelFile?: SharedAssetFile;
+  /** Explicit model path from assets.json */
+  modelRef?: string;
+  /** Optional 3D thumbnail image (e.g. `<name>.thumb.png`) */
   thumbnail?: string;
+  /** Bound character voice audio reference */
+  voiceRef?: string;
   isCharacter: boolean;
+  /** True for characters (always) or any asset that has both/either turnaround + 3D slots */
+  hasDualTabs: boolean;
 }
 
 function normalizeRelPath(raw: string): string {
@@ -16,8 +31,24 @@ function normalizeRelPath(raw: string): string {
 
 function fileStem(pathOrName: string): string {
   const base = pathOrName.replace(/.*[/\\]/, "").trim();
-  const dot = base.lastIndexOf(".");
-  return (dot > 0 ? base.slice(0, dot) : base).trim().toLocaleLowerCase();
+  const stripped = base.replace(/\.thumb(?=\.[^.]+$)/i, "").replace(/_三视图(?=\.[^.]+$)/i, "");
+  const dot = stripped.lastIndexOf(".");
+  return (dot > 0 ? stripped.slice(0, dot) : stripped).trim().toLocaleLowerCase();
+}
+
+function displayStem(pathOrName: string): string {
+  const base = pathOrName.replace(/.*[/\\]/, "").trim();
+  const stripped = base.replace(/\.thumb(?=\.[^.]+$)/i, "").replace(/_三视图(?=\.[^.]+$)/i, "");
+  const dot = stripped.lastIndexOf(".");
+  return (dot > 0 ? stripped.slice(0, dot) : stripped).trim();
+}
+
+function isThumbImage(file: SharedAssetFile): boolean {
+  return file.kind === "image" && /\.thumb\.[^.]+$/i.test(file.name);
+}
+
+function is3DFile(file: SharedAssetFile): boolean {
+  return file.kind === "model" || file.kind === "motion";
 }
 
 export function groupSharedAssets(
@@ -29,116 +60,205 @@ export function groupSharedAssets(
     fileByPath.set(normalizeRelPath(f.relativePath), f);
   }
 
-  const entryByFile = new Map<string, AssetEntry>();
-  const entryByName = new Map<string, AssetEntry[]>();
-  const consumedThumbnails = new Set<string>();
+  const consumed = new Set<string>();
   const consumedVoices = new Set<string>();
 
-  for (const entry of entries) {
-    const normFile = normalizeRelPath(entry.file);
-    if (normFile && !entryByFile.has(normFile)) {
-      entryByFile.set(normFile, entry);
-    }
-    const nameKey = entry.name.trim().toLocaleLowerCase();
-    if (nameKey) {
-      const list = entryByName.get(nameKey) ?? [];
-      list.push(entry);
-      entryByName.set(nameKey, list);
-    }
-    if (entry.thumbnail) {
-      const normThumb = normalizeRelPath(entry.thumbnail);
-      if (fileByPath.has(normThumb)) consumedThumbnails.add(normThumb);
-    }
-    if (entry.voice?.refPath) {
-      const normVoice = normalizeRelPath(entry.voice.refPath);
-      if (fileByPath.has(normVoice)) consumedVoices.add(normVoice);
-    }
-  }
-
-  // Fallback: match `<name>.thumb.png` or `<name>.png` next to a 3D file, and stem-match character voices.
-  const unconsumedVoiceByStem = new Map<string, SharedAssetFile[]>();
+  // Index standalone voice audio files by stem for unique fallback matching.
+  const voiceFilesByStem = new Map<string, SharedAssetFile[]>();
   for (const f of files) {
     if (f.category === "音色" && f.kind === "audio") {
-      const norm = normalizeRelPath(f.relativePath);
-      if (consumedVoices.has(norm)) continue;
-      const stem = fileStem(f.name);
-      if (!stem) continue;
-      const list = unconsumedVoiceByStem.get(stem) ?? [];
+      const s = fileStem(f.name);
+      if (!s) continue;
+      const list = voiceFilesByStem.get(s) ?? [];
       list.push(f);
-      unconsumedVoiceByStem.set(stem, list);
+      voiceFilesByStem.set(s, list);
     }
   }
 
-  // Pass 1: pair unique stem voices to character assets regardless of input ordering.
-  const autoVoiceByModelPath = new Map<string, string>();
-  for (const f of files) {
-    const norm = normalizeRelPath(f.relativePath);
-    let entry = entryByFile.get(norm);
-    if (!entry) {
-      const matches = entryByName.get(fileStem(f.name)) ?? [];
-      if (matches.length === 1) entry = matches[0];
-    }
-    const isCharacter = f.category === "角色" || entry?.type === "character";
-    if (!isCharacter || entry?.voice?.refPath?.trim()) continue;
-    const stemMatches = unconsumedVoiceByStem.get(fileStem(f.name)) ?? [];
-    if (stemMatches.length === 1) {
-      const voiceNorm = normalizeRelPath(stemMatches[0].relativePath);
-      autoVoiceByModelPath.set(norm, voiceNorm);
-      consumedVoices.add(voiceNorm);
-    }
-  }
+  // Helper to locate a matching file inside a category by stem.
+  const findSibling = (
+    category: string,
+    stem: string,
+    predicate: (f: SharedAssetFile) => boolean,
+  ) =>
+    files.find(
+      (f) =>
+        !consumed.has(normalizeRelPath(f.relativePath)) &&
+        f.category === category &&
+        fileStem(f.name) === stem &&
+        predicate(f),
+    );
 
   const items: SharedAssetCardItem[] = [];
+
+  // Pass 1: Build cards for explicit assets.json entries first (handles turnaround-only or both).
+  for (const entry of entries) {
+    const modelNorm = entry.file?.trim() ? normalizeRelPath(entry.file) : "";
+    const turnNorm = entry.turnaround?.trim() ? normalizeRelPath(entry.turnaround) : "";
+    const thumbNorm = entry.thumbnail?.trim() ? normalizeRelPath(entry.thumbnail) : "";
+    const voiceNorm = entry.voice?.refPath?.trim() ? normalizeRelPath(entry.voice.refPath) : "";
+
+    const category =
+      entry.type === "character"
+        ? "角色"
+        : entry.type === "scene"
+          ? "场景"
+          : entry.type === "prop"
+            ? "道具"
+            : entry.type === "motion"
+              ? "动作"
+              : entry.type === "texture"
+                ? "贴图"
+                : entry.type === "voice"
+                  ? "音色"
+                  : "其他";
+
+    const stem = fileStem(entry.name || modelNorm || turnNorm);
+    const modelFile =
+      (modelNorm ? fileByPath.get(modelNorm) : undefined) ??
+      (stem ? findSibling(category, stem, is3DFile) : undefined);
+    const turnaroundFile =
+      (turnNorm ? fileByPath.get(turnNorm) : undefined) ??
+      (stem ? findSibling(category, stem, (f) => f.kind === "image" && !isThumbImage(f)) : undefined);
+    const thumbFile =
+      (thumbNorm ? fileByPath.get(thumbNorm) : undefined) ??
+      (stem ? findSibling(category, stem, isThumbImage) : undefined);
+
+    if (modelFile) consumed.add(normalizeRelPath(modelFile.relativePath));
+    if (turnaroundFile) consumed.add(normalizeRelPath(turnaroundFile.relativePath));
+    if (thumbFile) consumed.add(normalizeRelPath(thumbFile.relativePath));
+
+    let voiceRef = voiceNorm || undefined;
+    if (voiceRef && fileByPath.has(voiceRef)) {
+      consumedVoices.add(voiceRef);
+      consumed.add(voiceRef);
+    } else if (!voiceRef && entry.type === "character" && stem) {
+      const matches = (voiceFilesByStem.get(stem) ?? []).filter(
+        (vf) => !consumedVoices.has(normalizeRelPath(vf.relativePath)),
+      );
+      if (matches.length === 1) {
+        voiceRef = normalizeRelPath(matches[0].relativePath);
+        consumedVoices.add(voiceRef);
+        consumed.add(voiceRef);
+      }
+    }
+
+    const primaryFile =
+      modelFile ??
+      turnaroundFile ??
+      thumbFile ?? {
+        name: (modelNorm || turnNorm).replace(/.*[/\\]/, "") || entry.name,
+        category,
+        relativePath: modelNorm || turnNorm,
+        kind: modelNorm ? "model" : "image",
+        extension: (modelNorm || turnNorm).split(".").pop()?.toLowerCase() ?? "",
+        size: 0,
+        modifiedAt: "",
+      };
+
+    const isCharacter = entry.type === "character";
+    items.push({
+      key: entry.id || primaryFile.relativePath,
+      category,
+      title: entry.name || displayStem(primaryFile.name),
+      stem: entry.name || displayStem(primaryFile.name),
+      entry,
+      primaryFile,
+      turnaroundFile,
+      turnaroundRef: turnNorm || turnaroundFile?.relativePath,
+      modelFile,
+      modelRef: modelNorm || modelFile?.relativePath,
+      thumbnail: thumbNorm || thumbFile?.relativePath,
+      voiceRef,
+      isCharacter,
+      hasDualTabs:
+        isCharacter ||
+        entry.type === "scene" ||
+        entry.type === "prop" ||
+        (Boolean(turnaroundFile || turnNorm) && Boolean(modelFile || modelNorm)),
+    });
+  }
+
+  // Pass 2: Group remaining unindexed files in 角色/场景/道具 by stem (3视图 image + 3D model + .thumb).
+  const groupableCategories = new Set(["角色", "场景", "道具"]);
+  const groupedKeys = new Map<string, SharedAssetFile[]>();
+  const standalone: SharedAssetFile[] = [];
+
   for (const f of files) {
     const norm = normalizeRelPath(f.relativePath);
-    if (f.category === "音色" && consumedVoices.has(norm)) continue;
-    if (consumedThumbnails.has(norm)) continue;
-    if (f.kind === "image" && /\.thumb\./i.test(f.name)) {
-      // Hide standalone auto-named sidecar thumbnails when paired with a sibling 3D file.
-      const baseStem = f.name.replace(/\.thumb\.[^.]+$/i, "").toLocaleLowerCase();
-      const hasSibling = files.some(
-        (other) =>
-          other.relativePath !== f.relativePath &&
-          other.category === f.category &&
-          (other.kind === "model" || other.kind === "motion") &&
-          fileStem(other.name) === baseStem,
-      );
-      if (hasSibling) continue;
+    if (consumed.has(norm)) continue;
+    if (groupableCategories.has(f.category) && (is3DFile(f) || f.kind === "image")) {
+      const s = fileStem(f.name);
+      const gk = `${f.category}::${s}`;
+      const list = groupedKeys.get(gk) ?? [];
+      list.push(f);
+      groupedKeys.set(gk, list);
+    } else {
+      standalone.push(f);
     }
+  }
 
-    let entry = entryByFile.get(norm);
-    if (!entry) {
-      const matches = entryByName.get(fileStem(f.name)) ?? [];
-      if (matches.length === 1) entry = matches[0];
-    }
+  for (const [gk, list] of groupedKeys.entries()) {
+    const category = gk.split("::")[0];
+    const modelFile = list.find(is3DFile);
+    const turnaroundFile = list.find((f) => f.kind === "image" && !isThumbImage(f));
+    const thumbFile = list.find(isThumbImage);
+    const primary = modelFile ?? turnaroundFile ?? thumbFile ?? list[0];
+    const stem = fileStem(primary.name);
+    const isCharacter = category === "角色";
 
-    const isCharacter = f.category === "角色" || entry?.type === "character";
-    const voiceRef = entry?.voice?.refPath?.trim()
-      ? normalizeRelPath(entry.voice.refPath)
-      : autoVoiceByModelPath.get(norm);
-
-    let thumbnail = entry?.thumbnail?.trim()
-      ? normalizeRelPath(entry.thumbnail)
-      : undefined;
-    if (!thumbnail && (f.kind === "model" || f.kind === "motion")) {
-      const targetStem = fileStem(f.name);
-      const sibling = files.find(
-        (other) =>
-          other.category === f.category &&
-          other.kind === "image" &&
-          other.name.replace(/\.thumb\.[^.]+$/i, "").toLocaleLowerCase() === targetStem,
+    let voiceRef: string | undefined;
+    if (isCharacter && stem) {
+      const matches = (voiceFilesByStem.get(stem) ?? []).filter(
+        (vf) => !consumedVoices.has(normalizeRelPath(vf.relativePath)),
       );
-      if (sibling) thumbnail = normalizeRelPath(sibling.relativePath);
+      if (matches.length === 1) {
+        voiceRef = normalizeRelPath(matches[0].relativePath);
+        consumedVoices.add(voiceRef);
+        consumed.add(voiceRef);
+      }
     }
 
     items.push({
-      key: f.relativePath,
-      file: f,
-      category: f.category,
-      entry,
+      key: primary.relativePath,
+      category,
+      title: displayStem(primary.name),
+      stem: displayStem(primary.name),
+      primaryFile: primary,
+      turnaroundFile,
+      turnaroundRef: turnaroundFile?.relativePath,
+      modelFile,
+      modelRef: modelFile?.relativePath,
+      thumbnail: thumbFile?.relativePath,
       voiceRef,
-      thumbnail,
       isCharacter,
+      hasDualTabs: groupableCategories.has(category) || Boolean(turnaroundFile && modelFile),
+    });
+
+    // If there are extra unconsumed images in the same stem group, keep them visible.
+    for (const extra of list) {
+      if (extra !== modelFile && extra !== turnaroundFile && extra !== thumbFile) {
+        standalone.push(extra);
+      }
+    }
+  }
+
+  // Pass 3: Emit remaining standalone files (unconsumed voices, motions, textures, etc.).
+  for (const f of standalone) {
+    const norm = normalizeRelPath(f.relativePath);
+    if (consumed.has(norm)) continue;
+    items.push({
+      key: f.relativePath,
+      category: f.category,
+      title: f.name,
+      stem: displayStem(f.name),
+      primaryFile: f,
+      modelFile: is3DFile(f) ? f : undefined,
+      modelRef: is3DFile(f) ? f.relativePath : undefined,
+      turnaroundFile: f.kind === "image" && !isThumbImage(f) ? f : undefined,
+      turnaroundRef: f.kind === "image" && !isThumbImage(f) ? f.relativePath : undefined,
+      isCharacter: false,
+      hasDualTabs: false,
     });
   }
 

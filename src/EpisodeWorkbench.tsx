@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, chooseAudioFile, chooseVideoFile, errorMessage } from "./api";
 import { ui } from "./i18n";
+import MergeDialog from "./MergeDialog";
 import Preview, { Asset } from "./Preview";
 import RenderShotModal from "./RenderShotModal";
 import VideoPlayerModal from "./VideoPlayerModal";
@@ -74,6 +75,7 @@ export default function EpisodeWorkbench({
   const [subTab, setSubTab] = useState<"review" | "script" | "files" | "finals">("review");
   const [activeFolder, setActiveFolder] = useState<string>("配音");
   const [expandedShot, setExpandedShot] = useState<string | null>(null);
+  const [historyPreviewTaskId, setHistoryPreviewTaskId] = useState<string | null>(null);
   const [renderModalShot, setRenderModalShot] = useState<ShotManifest | null>(null);
   const [playerTarget, setPlayerTarget] = useState<{ reference: string; title: string } | null>(null);
   const [trimRef, setTrimRef] = useState<string | null>(null);
@@ -81,9 +83,7 @@ export default function EpisodeWorkbench({
   const [scriptDraft, setScriptDraft] = useState(detail.scriptText);
   const [busyShotId, setBusyShotId] = useState<string | null>(null);
   const [batchTtsBusy, setBatchTtsBusy] = useState(false);
-  const [merging, setMerging] = useState(false);
-  const [showMergeBox, setShowMergeBox] = useState(false);
-  const [mergeNote, setMergeNote] = useState("");
+  const [showMergeDialog, setShowMergeDialog] = useState(false);
   const [showAddShot, setShowAddShot] = useState(false);
   const [newShotId, setNewShotId] = useState("");
   const [newShotTitle, setNewShotTitle] = useState("");
@@ -97,7 +97,17 @@ export default function EpisodeWorkbench({
   useEffect(() => {
     setScriptEditing(false);
     setExpandedShot(null);
+    setHistoryPreviewTaskId(null);
   }, [detail.dirName]);
+
+  useEffect(() => {
+    if (!expandedShot || playerTarget || trimRef || showMergeDialog) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExpandedShot(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expandedShot, playerTarget, trimRef, showMergeDialog]);
 
   const assetsById = useMemo(() => {
     const map = new Map<string, AssetEntry>();
@@ -120,6 +130,33 @@ export default function EpisodeWorkbench({
     for (const r of renderJobs) (map[r.shotId] ??= []).push(r);
     return map;
   }, [renderJobs]);
+
+  const activeHistoryShot = useMemo(
+    () =>
+      expandedShot
+        ? manifest.shots.find((item) => item.id === expandedShot) ?? null
+        : null,
+    [expandedShot, manifest.shots],
+  );
+  const activeHistoryList = useMemo(
+    () => (activeHistoryShot ? jobsByShot[activeHistoryShot.id] ?? [] : []),
+    [activeHistoryShot, jobsByShot],
+  );
+  const activeHistoryRecord = useMemo(() => {
+    if (!activeHistoryShot || !activeHistoryList.length) return null;
+    if (historyPreviewTaskId) {
+      const matched = activeHistoryList.find((r) => r.taskId === historyPreviewTaskId);
+      if (matched) return matched;
+    }
+    const selectedRec = activeHistoryList.find(
+      (r) => Boolean(r.localFile) && activeHistoryShot.render.selectedVideo === r.localFile,
+    );
+    if (selectedRec) return selectedRec;
+    return (
+      activeHistoryList.find((r) => Boolean(r.localFile?.toLowerCase().endsWith(".mp4"))) ??
+      activeHistoryList[0]
+    );
+  }, [activeHistoryShot, activeHistoryList, historyPreviewTaskId]);
 
   const activeRemoteCount = useMemo(
     () =>
@@ -256,19 +293,12 @@ export default function EpisodeWorkbench({
     }
   };
 
-  const runMerge = async () => {
-    setMerging(true);
+  const pollOneRender = async (taskId: string) => {
     try {
-      const res = await api.mergeEpisode(project.handle, detail.dirName, undefined, mergeNote, true);
-      setShowMergeBox(false);
-      setMergeNote("");
+      await api.pollRender(project.handle, taskId);
       await onReload();
-      setSubTab("finals");
-      onNotify(`成片合并完成：${res.file}（共 ${res.clipCount} 镜）`);
     } catch (e) {
       onError(errorMessage(e));
-    } finally {
-      setMerging(false);
     }
   };
 
@@ -329,9 +359,6 @@ export default function EpisodeWorkbench({
             <h2>
               第 {manifest.episodeId} 集 · {manifest.title}
             </h2>
-            <span className={`pill status-${manifest.status}`}>
-              {ui.labels.episodeStatus(manifest.status)}
-            </span>
             {activeRemoteCount > 0 && (
               <span className="pill status-running">
                 云端渲染中 {activeRemoteCount}
@@ -354,40 +381,19 @@ export default function EpisodeWorkbench({
           <button type="button" onClick={() => setShowAddShot((v) => !v)}>
             + 新增分镜
           </button>
-          <button
-            type="button"
-            className="primary-button"
-            disabled={merging || mergeableCount === 0}
-            onClick={() => setShowMergeBox((v) => !v)}
-          >
-            {merging ? "合并中…" : `合并成片 (${mergeableCount})`}
-          </button>
           <button type="button" onClick={() => void api.openDirectory(epFullDir)}>
             打开目录
           </button>
-        </div>
-      </header>
-
-      {showMergeBox && (
-        <div className="inline-box">
-          <input
-            value={mergeNote}
-            placeholder="成片备注（可选，例如：白模连播 / 云端1080p终版）"
-            onChange={(e) => setMergeNote(e.target.value)}
-          />
           <button
             type="button"
             className="primary-button"
-            disabled={merging}
-            onClick={() => void runMerge()}
+            disabled={manifest.shots.length === 0}
+            onClick={() => setShowMergeDialog(true)}
           >
-            确认混音并合并
-          </button>
-          <button type="button" onClick={() => setShowMergeBox(false)}>
-            取消
+            合并成片 ({mergeableCount})
           </button>
         </div>
-      )}
+      </header>
 
       {showAddShot && (
         <form className="inline-box add-shot-box" onSubmit={(e) => void handleAddShot(e)}>
@@ -457,15 +463,6 @@ export default function EpisodeWorkbench({
             成片 ({manifest.finals.length})
           </button>
         </div>
-        <div className="inline-actions">
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => onOpenDoc(`episodes/${detail.dirName}/manifest.json`)}
-          >
-            编辑分镜 JSON
-          </button>
-        </div>
       </div>
 
       {subTab === "review" && (
@@ -479,7 +476,6 @@ export default function EpisodeWorkbench({
           ) : (
             manifest.shots.map((shot) => {
               const history = jobsByShot[shot.id] ?? [];
-              const isExpanded = expandedShot === shot.id;
               const isBusy = busyShotId === shot.id;
               const sceneAsset = assetsById.get(shot.sceneAssetId);
               const specPreview = JSON.stringify(
@@ -494,25 +490,13 @@ export default function EpisodeWorkbench({
               );
 
               return (
-                <article
-                  key={shot.id}
-                  className={`shot-review-card review-${shot.reviewStatus}`}
-                >
+                <article key={shot.id} className="shot-review-card">
                   <header className="shot-card-head">
                     <div className="shot-card-title">
                       <strong>{shot.id}</strong>
                       <span>{shot.title || "未命名镜头"}</span>
                       <span className="pill">
                         {shot.timing.durationSec.toFixed(2)}s · {shot.timing.frameEnd}f @{shot.timing.fps}fps
-                      </span>
-                      <span className="pill">
-                        {shot.timing.durationMode === "manual" ? "手动时长" : "TTS驱动"}
-                      </span>
-                      <span className={`pill status-${shot.status}`}>
-                        {ui.labels.shotStatus(shot.status)}
-                      </span>
-                      <span className={`pill review-pill-${shot.reviewStatus}`}>
-                        {ui.labels.reviewStatus(shot.reviewStatus)}
                       </span>
                     </div>
                     <div className="inline-actions">
@@ -545,7 +529,7 @@ export default function EpisodeWorkbench({
                         disabled={isBusy}
                         onClick={() => void importShotVideo(shot)}
                       >
-                        导入视频
+                        上传视频
                       </button>
                       <button
                         type="button"
@@ -556,9 +540,12 @@ export default function EpisodeWorkbench({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setExpandedShot(isExpanded ? null : shot.id)}
+                        onClick={() => {
+                          setExpandedShot(shot.id);
+                          setHistoryPreviewTaskId(null);
+                        }}
                       >
-                        历史 ({history.length})
+                        历史版本 ({history.length})
                       </button>
                     </div>
                   </header>
@@ -582,11 +569,11 @@ export default function EpisodeWorkbench({
                                 </span>
                               </div>
                               <div className="shot-ref-thumb">
-                                {sceneAsset.thumbnail ? (
+                                {sceneAsset.thumbnail || sceneAsset.turnaround ? (
                                   <Asset
                                     project={project}
                                     document=""
-                                    reference={sceneAsset.thumbnail}
+                                    reference={(sceneAsset.thumbnail || sceneAsset.turnaround)!}
                                     refreshKey={refreshKey}
                                     hero
                                     compact
@@ -599,21 +586,26 @@ export default function EpisodeWorkbench({
                                 )}
                               </div>
                               <div className="shot-ref-actions">
+                                {sceneAsset.file && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void api
+                                        .openInBlender(project.handle, "", sceneAsset.file)
+                                        .catch((e) => onError(errorMessage(e)))
+                                    }
+                                  >
+                                    Blender
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
                                     void api
-                                      .openInBlender(project.handle, "", sceneAsset.file)
-                                      .catch((e) => onError(errorMessage(e)))
-                                  }
-                                >
-                                  Blender
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void api
-                                      .revealSharedAsset(project.handle, sceneAsset.file)
+                                      .revealSharedAsset(
+                                        project.handle,
+                                        sceneAsset.file || sceneAsset.turnaround!,
+                                      )
                                       .catch((e) => onError(errorMessage(e)))
                                   }
                                 >
@@ -627,20 +619,22 @@ export default function EpisodeWorkbench({
                             const asset = assetsById.get(member.assetId);
                             const name = asset?.name || member.assetId;
                             const file = asset?.file;
+                            const thumbRef = asset?.thumbnail || asset?.turnaround;
+                            const revealRef = file || asset?.turnaround;
                             return (
                               <div key={`${member.assetId}:${idx}`} className="shot-ref-card">
                                 <div className="shot-ref-tag">
                                   <span>{asset ? ui.labels.assetType(asset.type) : "资产"}</span>
-                                  <span className="shot-ref-name" title={file || member.assetId}>
+                                  <span className="shot-ref-name" title={revealRef || member.assetId}>
                                     {name}
                                   </span>
                                 </div>
                                 <div className="shot-ref-thumb">
-                                  {asset?.thumbnail ? (
+                                  {thumbRef ? (
                                     <Asset
                                       project={project}
                                       document=""
-                                      reference={asset.thumbnail}
+                                      reference={thumbRef}
                                       refreshKey={refreshKey}
                                       hero
                                       compact
@@ -652,23 +646,25 @@ export default function EpisodeWorkbench({
                                     </div>
                                   )}
                                 </div>
-                                {file && (
+                                {revealRef && (
                                   <div className="shot-ref-actions">
+                                    {file && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void api
+                                            .openInBlender(project.handle, "", file)
+                                            .catch((e) => onError(errorMessage(e)))
+                                        }
+                                      >
+                                        Blender
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() =>
                                         void api
-                                          .openInBlender(project.handle, "", file)
-                                          .catch((e) => onError(errorMessage(e)))
-                                      }
-                                    >
-                                      Blender
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void api
-                                          .revealSharedAsset(project.handle, file)
+                                          .revealSharedAsset(project.handle, revealRef)
                                           .catch((e) => onError(errorMessage(e)))
                                       }
                                     >
@@ -815,109 +811,6 @@ export default function EpisodeWorkbench({
                     </div>
                   </div>
 
-                  {isExpanded && (
-                    <div className="shot-history-drawer">
-                      {!history.length ? (
-                        <p className="muted">该分镜暂无装配/渲染历史。</p>
-                      ) : (
-                        <table className="history-table">
-                          <thead>
-                            <tr>
-                              <th>方式 / 引擎</th>
-                              <th>规格 / 帧范围</th>
-                              <th>状态</th>
-                              <th>耗时</th>
-                              <th>文件 / 错误</th>
-                              <th>操作</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {history.map((job) => {
-                              const isSelected =
-                                Boolean(job.localFile) &&
-                                shot.render.selectedVideo === job.localFile;
-                              const isVideo = Boolean(
-                                job.localFile?.toLowerCase().endsWith(".mp4"),
-                              );
-                              return (
-                                <tr key={job.taskId} className={isSelected ? "is-selected-row" : ""}>
-                                  <td>
-                                    {ui.labels.backend(job.backend)} / {ui.labels.engine(job.engine)}
-                                  </td>
-                                  <td>
-                                    {job.resolution} · {job.samples} smp · {job.frameStart}–{job.frameEnd}f
-                                  </td>
-                                  <td>
-                                    <span className={`pill status-${job.status.toLowerCase()}`}>
-                                      {ui.labels.jobStatus(job.status)}
-                                    </span>
-                                  </td>
-                                  <td>{formatElapsed(job.elapsedMs)}</td>
-                                  <td>
-                                    {job.localFile && <code>{job.localFile}</code>}
-                                    {job.error && <div className="warning-text">{job.error}</div>}
-                                  </td>
-                                  <td>
-                                    <div className="inline-actions">
-                                      {isVideo && (
-                                        <>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setPlayerTarget({
-                                                reference: job.localFile!,
-                                                title: `${shot.id} · ${job.resolution}`,
-                                              })
-                                            }
-                                          >
-                                            播放
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className={isSelected ? "primary-button" : ""}
-                                            disabled={isBusy || isSelected}
-                                            onClick={() => void selectRenderVersion(shot, job)}
-                                          >
-                                            {isSelected ? "当前" : "设为当前"}
-                                          </button>
-                                        </>
-                                      )}
-                                      {job.logFile && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void api
-                                              .revealProjectMedia(
-                                                project.handle,
-                                                detail.documentPath,
-                                                job.logFile!,
-                                              )
-                                              .catch((e) => onError(errorMessage(e)))
-                                          }
-                                        >
-                                          日志
-                                        </button>
-                                      )}
-                                      {isTerminal(job.status) && !isSelected && (
-                                        <button
-                                          type="button"
-                                          className="danger-button"
-                                          disabled={isBusy}
-                                          onClick={() => void deleteRenderVersion(shot, job)}
-                                        >
-                                          删除
-                                        </button>
-                                      )}
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
-                  )}
                 </article>
               );
             })
@@ -1041,12 +934,284 @@ export default function EpisodeWorkbench({
                     reference={item.file}
                     refreshKey={refreshKey}
                     hero
+                    compact
                   />
                 </article>
               ))}
             </div>
           )}
         </div>
+      )}
+
+      {activeHistoryShot && (
+        <div
+          className="modal-backdrop history-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="history-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setExpandedShot(null);
+          }}
+        >
+          <div className="modal history-modal">
+            <header className="modal-head">
+              <div>
+                <h3 id="history-modal-title">
+                  {activeHistoryShot.id} · {activeHistoryShot.title} — 历史版本（{activeHistoryList.length}）
+                </h3>
+                <p className="muted">
+                  点击左侧版本在右侧预览与播放，支持设为当前、裁切、查看日志或删除。
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭历史版本弹框"
+                onClick={() => setExpandedShot(null)}
+              >
+                关闭
+              </button>
+            </header>
+
+            {!activeHistoryList.length ? (
+              <div className="history-modal-empty">
+                <p className="muted">该分镜暂无装配/渲染历史记录。</p>
+              </div>
+            ) : (
+              <div className="history-modal-body">
+                <div className="history-modal-list" role="listbox" aria-label="历史版本列表">
+                  {activeHistoryList.map((job) => {
+                    const isSelected =
+                      Boolean(job.localFile) &&
+                      activeHistoryShot.render.selectedVideo === job.localFile;
+                    const isVideo = Boolean(job.localFile?.toLowerCase().endsWith(".mp4"));
+                    const isPreviewing = activeHistoryRecord?.taskId === job.taskId;
+                    const isBusy = busyShotId === activeHistoryShot.id;
+                    const terminal = isTerminal(job.status);
+                    return (
+                      <article
+                        key={job.taskId}
+                        role="option"
+                        aria-selected={isPreviewing}
+                        tabIndex={0}
+                        className={`history-item-card${isPreviewing ? " is-previewing" : ""}${isSelected ? " is-selected-row" : ""}`}
+                        onClick={() => setHistoryPreviewTaskId(job.taskId)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            setHistoryPreviewTaskId(job.taskId);
+                          }
+                        }}
+                      >
+                        <div className="history-item-head">
+                          <div className="history-item-badges">
+                            <span className="pill">{ui.labels.tier(job.tier)}</span>
+                            <span className={`pill status-${job.status.toLowerCase()}`}>
+                              {ui.labels.jobStatus(job.status)}
+                            </span>
+                            {isSelected && <span className="pill ok">当前</span>}
+                          </div>
+                          <small className="muted">
+                            {new Date(job.createdAt).toLocaleString("zh-CN")}
+                          </small>
+                        </div>
+
+                        <div className="history-item-meta">
+                          <span>
+                            {job.resolution} · {job.samples} smp · {job.frameStart}–{job.frameEnd}f
+                          </span>
+                          <span className="muted">
+                            {ui.labels.backend(job.backend)} / {ui.labels.engine(job.engine)} · {formatElapsed(job.elapsedMs)}
+                          </span>
+                        </div>
+
+                        {job.localFile && <code className="history-item-file">{job.localFile}</code>}
+                        {job.error && <div className="warning-text">{job.error}</div>}
+
+                        <div
+                          className="inline-actions history-item-actions"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {isVideo && (
+                            <>
+                              <button
+                                type="button"
+                                className={isSelected ? "primary-button" : ""}
+                                disabled={isBusy || isSelected}
+                                onClick={() => void selectRenderVersion(activeHistoryShot, job)}
+                              >
+                                {isSelected ? "当前" : "设为当前"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTrimRef(job.localFile!)}
+                              >
+                                裁切
+                              </button>
+                            </>
+                          )}
+                          {job.backend === "http_worker" &&
+                            (!terminal || job.status === "download_failed") && (
+                              <button
+                                type="button"
+                                onClick={() => void pollOneRender(job.taskId)}
+                              >
+                                {job.status === "download_failed" ? "重试下载" : "刷新"}
+                              </button>
+                            )}
+                          {job.logFile && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void api
+                                  .revealProjectMedia(
+                                    project.handle,
+                                    detail.documentPath,
+                                    job.logFile!,
+                                  )
+                                  .catch((e) => onError(errorMessage(e)))
+                              }
+                            >
+                              日志
+                            </button>
+                          )}
+                          {terminal && !isSelected && (
+                            <button
+                              type="button"
+                              className="danger-button"
+                              disabled={isBusy}
+                              onClick={() => void deleteRenderVersion(activeHistoryShot, job)}
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                <section className="history-modal-preview">
+                  {activeHistoryRecord ? (
+                    <>
+                      <div className="history-preview-head">
+                        <div>
+                          <strong>
+                            {ui.labels.backend(activeHistoryRecord.backend)} · {activeHistoryRecord.resolution}
+                          </strong>
+                          <small className="muted history-preview-sub">
+                            {ui.labels.engine(activeHistoryRecord.engine)} · {activeHistoryRecord.samples} smp · 耗时 {formatElapsed(activeHistoryRecord.elapsedMs)}
+                          </small>
+                        </div>
+                        <div className="inline-actions">
+                          {activeHistoryRecord.localFile?.toLowerCase().endsWith(".mp4") && (
+                            <>
+                              <button
+                                type="button"
+                                className={
+                                  activeHistoryShot.render.selectedVideo ===
+                                  activeHistoryRecord.localFile
+                                    ? "primary-button"
+                                    : ""
+                                }
+                                disabled={
+                                  busyShotId === activeHistoryShot.id ||
+                                  activeHistoryShot.render.selectedVideo ===
+                                    activeHistoryRecord.localFile
+                                }
+                                onClick={() =>
+                                  void selectRenderVersion(activeHistoryShot, activeHistoryRecord)
+                                }
+                              >
+                                {activeHistoryShot.render.selectedVideo ===
+                                activeHistoryRecord.localFile
+                                  ? "当前版本"
+                                  : "设为当前"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTrimRef(activeHistoryRecord.localFile!)}
+                              >
+                                裁切
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {activeHistoryRecord.localFile?.toLowerCase().endsWith(".mp4") ? (
+                        <div className="history-preview-stage">
+                          <Asset
+                            project={project}
+                            document={detail.documentPath}
+                            reference={activeHistoryRecord.localFile}
+                            refreshKey={refreshKey}
+                            hero
+                            hideAvailableState
+                          />
+                        </div>
+                      ) : (
+                        <div className="history-preview-empty">
+                          <span className={`pill status-${activeHistoryRecord.status.toLowerCase()}`}>
+                            {ui.labels.jobStatus(activeHistoryRecord.status)}
+                          </span>
+                          <p className="muted">
+                            {activeHistoryRecord.error ||
+                              (activeHistoryRecord.localFile
+                                ? `产物：${activeHistoryRecord.localFile}`
+                                : "该版本暂无可预览的视频文件。")}
+                          </p>
+                          {activeHistoryRecord.backend === "http_worker" &&
+                            (!isTerminal(activeHistoryRecord.status) ||
+                              activeHistoryRecord.status === "download_failed") && (
+                              <button
+                                type="button"
+                                onClick={() => void pollOneRender(activeHistoryRecord.taskId)}
+                              >
+                                {activeHistoryRecord.status === "download_failed"
+                                  ? "重试下载"
+                                  : "刷新状态"}
+                              </button>
+                            )}
+                        </div>
+                      )}
+
+                      <div className="history-preview-meta">
+                        <div className="history-preview-facts">
+                          {activeHistoryRecord.localFile && (
+                            <span>
+                              文件：<code>{activeHistoryRecord.localFile}</code>
+                            </span>
+                          )}
+                          <span>任务 ID：{activeHistoryRecord.taskId}</span>
+                          {activeHistoryRecord.blenderVersion && (
+                            <span>Blender：{activeHistoryRecord.blenderVersion}</span>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  ) : null}
+                </section>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showMergeDialog && (
+        <MergeDialog
+          project={project}
+          episodeDir={detail.dirName}
+          documentPath={detail.documentPath}
+          manifest={manifest}
+          refreshKey={refreshKey}
+          onClose={() => setShowMergeDialog(false)}
+          onMerged={(res) => {
+            setShowMergeDialog(false);
+            void onReload();
+            setSubTab("finals");
+            onNotify(`成片合并完成：${res.file}（共 ${res.clipCount} 镜）`);
+          }}
+        />
       )}
 
       {renderModalShot && (

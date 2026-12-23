@@ -195,6 +195,7 @@ export interface AssetEntry {
   name: string;
   file: string;
   format?: string;
+  turnaround?: string | null;
   thumbnail?: string | null;
   voice?: AssetVoiceConfig | null;
   rig?: AssetRigConfig | null;

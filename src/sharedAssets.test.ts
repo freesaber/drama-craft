@@ -21,8 +21,9 @@ function file(
 }
 
 describe("groupSharedAssets", () => {
-  it("merges character voice and thumbnail from assets.json v3 and hides duplicate sidecars", () => {
+  it("merges 3-view image, 3D model, thumbnail, and voice into one character card", () => {
     const files: SharedAssetFile[] = [
+      file("公共素材/角色/秦墨.png", "角色", "image", "png"),
       file("公共素材/角色/秦墨.blend", "角色", "model", "blend"),
       file("公共素材/角色/秦墨.thumb.png", "角色", "image", "png"),
       file("公共素材/音色/秦墨_参考.wav", "音色", "audio", "wav"),
@@ -35,6 +36,7 @@ describe("groupSharedAssets", () => {
         type: "character",
         name: "秦墨",
         file: "公共素材/角色/秦墨.blend",
+        turnaround: "公共素材/角色/秦墨.png",
         thumbnail: "公共素材/角色/秦墨.thumb.png",
         voice: { refPath: "公共素材/音色/秦墨_参考.wav" },
       },
@@ -42,25 +44,57 @@ describe("groupSharedAssets", () => {
     const items = groupSharedAssets(files, entries);
     expect(items).toHaveLength(3);
     expect(items[0]).toMatchObject({
-      key: "公共素材/角色/秦墨.blend",
+      key: "CHAR_QINMO",
       isCharacter: true,
+      hasDualTabs: true,
+      turnaroundRef: "公共素材/角色/秦墨.png",
+      modelRef: "公共素材/角色/秦墨.blend",
       thumbnail: "公共素材/角色/秦墨.thumb.png",
       voiceRef: "公共素材/音色/秦墨_参考.wav",
     });
-    expect(items[1].key).toBe("公共素材/场景/王宫大殿.blend");
-    expect(items[2].key).toBe("公共素材/动作/点头.bvh");
+    expect(items[1]).toMatchObject({
+      hasDualTabs: true,
+      modelRef: "公共素材/场景/王宫大殿.blend",
+    });
+    expect(items[1].primaryFile.relativePath).toBe("公共素材/场景/王宫大殿.blend");
+    expect(items[2].hasDualTabs).toBe(false);
+    expect(items[2].primaryFile.relativePath).toBe("公共素材/动作/点头.bvh");
   });
 
-  it("auto-pairs sibling .thumb.png and unique stem voice without assets.json", () => {
+  it("auto-pairs unindexed turnaround image, glb model, thumbnail, and voice by stem", () => {
     const files: SharedAssetFile[] = [
-      file("公共素材/角色/秦墨.glb", "角色", "model", "glb"),
-      file("公共素材/角色/秦墨.thumb.png", "角色", "image", "png"),
-      file("公共素材/音色/秦墨.mp3", "音色", "audio", "mp3"),
+      file("公共素材/音色/阿圆.mp3", "音色", "audio", "mp3"),
+      file("公共素材/角色/阿圆.jpg", "角色", "image", "jpg"),
+      file("公共素材/角色/阿圆.glb", "角色", "model", "glb"),
+      file("公共素材/角色/阿圆.thumb.png", "角色", "image", "png"),
     ];
     const items = groupSharedAssets(files, []);
     expect(items).toHaveLength(1);
-    const model = items.find((i) => i.file.kind === "model")!;
-    expect(model.thumbnail).toBe("公共素材/角色/秦墨.thumb.png");
-    expect(model.voiceRef).toBe("公共素材/音色/秦墨.mp3");
+    expect(items[0]).toMatchObject({
+      title: "阿圆",
+      isCharacter: true,
+      hasDualTabs: true,
+      turnaroundRef: "公共素材/角色/阿圆.jpg",
+      modelRef: "公共素材/角色/阿圆.glb",
+      thumbnail: "公共素材/角色/阿圆.thumb.png",
+      voiceRef: "公共素材/音色/阿圆.mp3",
+    });
+  });
+
+  it("keeps turnaround-only character card with dual tabs ready for uploading a 3D model", () => {
+    const files: SharedAssetFile[] = [
+      file("公共素材/角色/林汐.jpg", "角色", "image", "jpg"),
+      file("公共素材/音色/林汐.mp3", "音色", "audio", "mp3"),
+    ];
+    const items = groupSharedAssets(files, []);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      title: "林汐",
+      isCharacter: true,
+      hasDualTabs: true,
+      turnaroundRef: "公共素材/角色/林汐.jpg",
+      modelRef: undefined,
+      voiceRef: "公共素材/音色/林汐.mp3",
+    });
   });
 });

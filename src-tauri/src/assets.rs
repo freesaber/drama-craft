@@ -62,6 +62,8 @@ pub struct AssetEntry {
     #[serde(default)]
     pub format: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turnaround: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<AssetVoiceConfig>,
@@ -156,16 +158,31 @@ fn validate_asset_entry(entry: &mut AssetEntry) -> Result<()> {
             ),
         ));
     }
-    if entry.file.is_empty()
-        || Path::new(&entry.file).is_absolute()
-        || entry.file.split('/').any(|s| s == "..")
+    if let Some(turnaround) = entry.turnaround.as_mut() {
+        let norm = turnaround.trim().replace('\\', "/");
+        if norm.is_empty() {
+            entry.turnaround = None;
+        } else if Path::new(&norm).is_absolute() || norm.split('/').any(|s| s == "..") {
+            return Err(AppError::new("assets", "三视图路径必须是项目内相对路径"));
+        } else {
+            *turnaround = norm;
+        }
+    }
+    if entry.file.is_empty() && entry.turnaround.is_none() {
+        return Err(AppError::new(
+            "assets",
+            "资产至少需提供 3D 模型路径 file 或三视图路径 turnaround 之一",
+        ));
+    }
+    if !entry.file.is_empty()
+        && (Path::new(&entry.file).is_absolute() || entry.file.split('/').any(|s| s == ".."))
     {
         return Err(AppError::new(
             "assets",
             "资产 file 必须是项目内的规范相对路径（不允许绝对路径或 ..）",
         ));
     }
-    if entry.format.trim().is_empty() {
+    if entry.format.trim().is_empty() && !entry.file.is_empty() {
         entry.format = Path::new(&entry.file)
             .extension()
             .and_then(|s| s.to_str())
@@ -221,7 +238,8 @@ pub fn find_asset<'a>(catalog: &'a AssetCatalog, id: &str) -> Option<&'a AssetEn
 }
 
 pub fn check_dependencies(root: &Path, entry: &AssetEntry) -> AssetDependencyReport {
-    let missing_file = storage::safe_relative_path(root, &entry.file, true, false).is_err();
+    let missing_file = !entry.file.is_empty()
+        && storage::safe_relative_path(root, &entry.file, true, false).is_err();
     let mut missing_dependencies = Vec::new();
     for dep in &entry.dependencies {
         if storage::safe_relative_path(root, dep, true, false).is_err() {
@@ -331,6 +349,7 @@ mod tests {
             name: "秦墨".into(),
             file: "公共素材/角色/秦墨.blend".into(),
             format: String::new(),
+            turnaround: Some("公共素材/角色/秦墨.png".into()),
             thumbnail: None,
             voice: Some(AssetVoiceConfig {
                 ref_path: "公共素材/音色/秦墨.wav".into(),
@@ -368,6 +387,7 @@ mod tests {
             name: "bad".into(),
             file: "../escape.glb".into(),
             format: String::new(),
+            turnaround: None,
             thumbnail: None,
             voice: None,
             rig: None,
@@ -380,5 +400,27 @@ mod tests {
             notes: String::new(),
         };
         assert!(upsert_asset(&root, bad).is_err());
+
+        // Turnaround-only character entry (before 3D model is generated/uploaded) is valid.
+        let turnaround_only = AssetEntry {
+            id: "CHAR_LINXI".into(),
+            asset_type: "character".into(),
+            name: "林汐".into(),
+            file: String::new(),
+            format: String::new(),
+            turnaround: Some("公共素材/角色/林汐.jpg".into()),
+            thumbnail: None,
+            voice: None,
+            rig: None,
+            cameras: vec![],
+            action_name: String::new(),
+            frame_count: None,
+            default_scale: [1.0, 1.0, 1.0],
+            dependencies: vec![],
+            tags: vec![],
+            notes: String::new(),
+        };
+        let cat2 = upsert_asset(&root, turnaround_only).unwrap();
+        assert_eq!(cat2.assets.len(), 2);
     }
 }

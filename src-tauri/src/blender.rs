@@ -357,6 +357,15 @@ pub fn resolve_job_spec(
                 ),
             )
         })?;
+        if entry.file.trim().is_empty() {
+            return Err(AppError::new(
+                "assets",
+                format!(
+                    "分镜 {} 引用的场景资产 {} 仅有三视图，尚未上传 3D 模型（.blend/.glb）",
+                    shot.id, shot.scene_asset_id
+                ),
+            ));
+        }
         storage::regular_path(&storage::safe_relative_path(
             root,
             &entry.file,
@@ -387,6 +396,15 @@ pub fn resolve_job_spec(
                 ),
             )
         })?;
+        if entry.file.trim().is_empty() {
+            return Err(AppError::new(
+                "assets",
+                format!(
+                    "分镜 {} 引用的资产 {} 仅有三视图，尚未上传 3D 模型（.blend/.glb）",
+                    shot.id, member.asset_id
+                ),
+            ));
+        }
         let file = storage::regular_path(&storage::safe_relative_path(
             root,
             &entry.file,
