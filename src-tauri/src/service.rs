@@ -8,6 +8,7 @@ use crate::{
     storage::{self, AppError, Result},
     xiaoyunque,
 };
+use chrono::Local;
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 
@@ -473,7 +474,12 @@ pub fn merge_episode(
         ));
     }
     let version = episodes::next_final_version(&manifest, &ep_dir);
-    let filename = format!("成片_v{version:02}.mp4");
+    let now = Local::now();
+    let timestamp = now.format("%Y%m%d-%H%M%S").to_string();
+    let mut filename = format!("成片_{timestamp}.mp4");
+    if ep_dir.join(&filename).exists() {
+        filename = format!("成片_{timestamp}-{}.mp4", now.format("%3f"));
+    }
     ffmpeg::concat_episode_videos(root, &doc_rel, &clips, &filename)?;
     let updated = episodes::record_final_export(root, &dir_name, version, &filename, note)?;
     Ok(MergeEpisodeResult {

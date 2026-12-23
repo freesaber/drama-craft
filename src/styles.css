@@ -6505,14 +6505,25 @@ input[type="radio"] {
   min-height: 0;
 }
 
+.shot-video-slot .lazy-asset,
+.shot-video-slot .asset-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .shot-video-slot video {
-  max-height: 190px;
+  flex: 1;
+  width: 100%;
+  min-height: 190px;
+  max-height: none;
+  object-fit: contain;
 }
 
 .shot-video-placeholder {
   aspect-ratio: auto;
-  min-height: 160px;
-  height: 190px;
+  min-height: 190px;
   flex: 1;
 }
 
@@ -6644,6 +6655,204 @@ input[type="radio"] {
 
 .history-table tr.is-selected-row {
   background: var(--accent-soft);
+}
+
+.history-modal {
+  width: min(1160px, 94vw);
+  height: min(760px, 88vh);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.history-modal-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
+
+.history-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(320px, 38%) 1fr;
+  gap: 14px;
+}
+
+.history-modal-list {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.history-item-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.history-item-card:hover {
+  border-color: var(--accent);
+}
+
+.history-item-card.is-selected-row {
+  background: var(--accent-soft);
+}
+
+.history-item-card.is-previewing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.history-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.history-item-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.history-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.history-item-file {
+  font-size: 11px;
+  word-break: break-all;
+  color: var(--text-muted);
+}
+
+.history-item-actions {
+  margin-top: 2px;
+}
+
+.history-modal-preview {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.history-preview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.history-preview-sub {
+  display: block;
+  margin-top: 2px;
+}
+
+.history-preview-stage {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+
+.history-preview-stage .lazy-asset,
+.history-preview-stage .asset-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.history-preview-stage .asset-name,
+.history-preview-stage .asset-path {
+  display: none;
+}
+
+.history-preview-stage video {
+  flex: 1;
+  width: 100%;
+  min-height: 220px;
+  max-height: none;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: #0f172a;
+}
+
+.history-preview-empty {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  padding: 20px;
+  text-align: center;
+}
+
+.history-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-preview-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.history-preview-prompt {
+  margin: 0;
+  max-height: 92px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .history-modal {
+    height: min(88vh, 860px);
+  }
+
+  .history-modal-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(180px, 38%) 1fr;
+  }
 }
 
 .shared-asset-grid {
