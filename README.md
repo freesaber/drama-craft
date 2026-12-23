@@ -1,14 +1,14 @@
-# DramaCraft · 剧匠（v0.2 · 智能体审片台）
+# DramaCraft · 剧匠（v3 · Blender 3.6 + TTS 工作台）
 
-> 当前分支已升级为 **v2 智能体审片台架构**（不兼容 v1 平铺剧集 Markdown 表格），详见 [doc/11-v2智能体审片台架构.md](doc/11-v2智能体审片台架构.md)。
+> 当前分支已彻底转型为 **v3 3D + TTS 工作台架构**（移除旧 2D 首帧 / 云端 AI 视频生成与审批门），详见 [doc/12-v3-Blender与TTS工作台架构.md](doc/12-v3-Blender与TTS工作台架构.md)。
 >
 > **核心变化**：
-> - 首页与全局顶栏统一配置平台账号（**小云雀、千问 AI 平台、AutoDL**，密钥跨项目共享）、模型路由（模型名自由填写）与**生成策略/护栏**（主力/兜底路由、低清/高清档位、重试上限、Gate 1/2 审批门）。
-> - 新建项目**不再锁定视频模型**，使用 `公共素材/` + 每集独立目录 `episodes/0001-标题/`（含 `剧本.md`、`manifest.json` 与 `配音/素材/验收/音轨/制作/字幕`）。
-> - **无 MCP**：Codex 直接打开项目目录，通过随仓编译的 `drama-craft-cli`（JSON 输出）调用平台 API 与 FFmpeg，共用本机密钥与项目 SQLite（`.drama-craft/generations.sqlite3`），明文密钥不暴露给智能体。
-> - 桌面端自动刷新磁盘变更，聚焦审片、批注与 Gate 1/2 审批，并保留单镜手动生成、选版本、裁切、抽帧联系表与合并成片兜底入口。
+> - **3D 公共资产库**：管理 `.blend` / `.glb` / `.fbx` / `.bvh` / 贴图 / 角色音色与 `assets.json`（`schemaVersion: 3`），支持缩略图预览、替换/上传、复制、定位目录与一键「用 Blender 打开」。
+> - **TTS 配音与时长/口型驱动**：复用可配置的平台账号与本机隔离密钥（不绑定单一厂商，`models list` 供 Codex / 反重力 自动判断）；自动测真实时长、反推 `frameEnd`、生成 RMS 口型包络 `*_lipsync.json` 与哈希缓存。
+> - **Blender 3.6 LTS 本地装配 + 可插拔云端渲染**：兼容无独显 / 老核显（如 Intel HD 4600，仅支持 Blender 3.x），本地支持装配打包与轻量 Workbench 白模预览；成品支持**导出自包含渲染包 `.zip`**（用于任意手动开机 GPU 实例）或对接任意 **HTTP Render Worker**（伴生脚本见 [blender_render_worker.py](resources/worker/blender_render_worker.py)）。
+> - **FFmpeg 混音与合片**：复用打包 sidecar 按句偏移混入 TTS 干声并按集输出 `成片_v0X.mp4`。
 
-面向 AI 短剧制作的 Windows 本地工作台。用外部 AI Agent 编写剧本、整理分镜和生成图片，再回到剧匠管理素材、生成视频、选择版本并合并分集。
+面向 3D 短剧与教学动画制作的 Windows 本地工作台。用外部 AI Agent 或 Blender 编辑资产与分镜，再回到剧匠配音、调度渲染并合并成片。
 
 剧本和提示词以 Markdown 保存在自己的项目文件夹中，可随时用编辑器修改，无需部署后端。文本创作和图片生成在 Codex 等外部 Agent 中完成；剧匠提供故事板和音视频任务管理。
 

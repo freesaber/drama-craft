@@ -1,4 +1,4 @@
-use crate::{settings::GenerationPolicyOverride, templates};
+use crate::templates;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,10 +10,10 @@ use std::{
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-pub const PROJECT_FORMAT_VERSION: u32 = 2;
-pub const PROJECT_LAYOUT: &str = "episodes-v2";
+pub const PROJECT_FORMAT_VERSION: u32 = 3;
+pub const PROJECT_LAYOUT: &str = "blender-tts-v3";
 pub const SHARED_ASSETS_DIR: &str = "公共素材";
-pub const SHARED_ASSET_SUBDIRS: [&str; 4] = ["角色", "场景", "机位图", "道具"];
+pub const SHARED_ASSET_SUBDIRS: [&str; 6] = ["角色", "场景", "道具", "动作", "贴图", "音色"];
 pub const RAW_SCRIPT_DIR: &str = "原始剧本";
 pub const EPISODES_DIR: &str = "episodes";
 
@@ -55,6 +55,47 @@ pub struct ProjectLibraries {
     pub voices: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDefaults {
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    #[serde(default = "default_aspect_ratio")]
+    pub aspect_ratio: String,
+    #[serde(default = "default_preview_width")]
+    pub preview_width: u32,
+    #[serde(default = "default_preview_height")]
+    pub preview_height: u32,
+    #[serde(default = "default_final_width")]
+    pub final_width: u32,
+    #[serde(default = "default_final_height")]
+    pub final_height: u32,
+}
+
+fn default_fps() -> u32 {
+    24
+}
+
+fn default_aspect_ratio() -> String {
+    "16:9".into()
+}
+
+fn default_preview_width() -> u32 {
+    640
+}
+
+fn default_preview_height() -> u32 {
+    360
+}
+
+fn default_final_width() -> u32 {
+    1920
+}
+
+fn default_final_height() -> u32 {
+    1080
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectMeta {
@@ -65,7 +106,7 @@ pub struct ProjectMeta {
     #[serde(default)]
     pub libraries: ProjectLibraries,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<GenerationPolicyOverride>,
+    pub defaults: Option<ProjectDefaults>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -120,6 +161,7 @@ pub fn is_editable_text(path: &Path) -> bool {
             || e.eq_ignore_ascii_case("json")
             || e.eq_ignore_ascii_case("txt")
             || e.eq_ignore_ascii_case("csv")
+            || e.eq_ignore_ascii_case("py")
     })
 }
 
@@ -238,10 +280,27 @@ pub fn text_file_path(root: &Path, relative: &str, existing: bool) -> Result<Pat
     if !is_editable_text(&path) {
         return Err(AppError::new(
             "path",
-            "仅支持 Markdown、JSON、TXT 或 CSV 文档",
+            "仅支持 Markdown、JSON、TXT、CSV 或 Python 文档",
         ));
     }
     Ok(path)
+}
+
+/// Strictly validate a path inside `公共素材/`, rejecting traversal and symlink escapes.
+pub fn safe_shared_asset_path(root: &Path, relative_path: &str, existing: bool) -> Result<PathBuf> {
+    let normalized = relative_path.trim().replace('\\', "/");
+    if normalized.is_empty()
+        || !normalized.starts_with(&format!("{SHARED_ASSETS_DIR}/"))
+        || normalized
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(AppError::new(
+            "media",
+            "只能操作项目 公共素材/ 目录内的文件",
+        ));
+    }
+    safe_relative_path(root, &normalized, existing, false)
 }
 
 pub fn scan(root: &Path) -> Result<Scan> {
@@ -415,7 +474,7 @@ pub fn load_project(root: &Path) -> Result<(ProjectMeta, Option<String>)> {
     if !file.exists() {
         return Err(AppError::new(
             "project",
-            "该目录不是 DramaCraft v2 项目（缺少 .drama-craft/project.json）",
+            "该目录不是 DramaCraft v3 项目（缺少 .drama-craft/project.json）",
         ));
     }
     let metadata: ProjectMeta = serde_json::from_slice(&fs::read(file)?)?;
@@ -423,7 +482,7 @@ pub fn load_project(root: &Path) -> Result<(ProjectMeta, Option<String>)> {
         return Err(AppError::new(
             "version",
             format!(
-                "项目格式版本（v{}）与当前客户端（v{PROJECT_FORMAT_VERSION}）不匹配，请在当前分支新建 v2 项目",
+                "项目格式版本（v{}）与当前客户端（v{PROJECT_FORMAT_VERSION}，Blender + TTS 工作台）不匹配，请新建 v{PROJECT_FORMAT_VERSION} 项目",
                 metadata.format_version
             ),
         ));
@@ -432,7 +491,8 @@ pub fn load_project(root: &Path) -> Result<(ProjectMeta, Option<String>)> {
     if !metadata.libraries.voices.trim().is_empty()
         && !Path::new(metadata.libraries.voices.trim()).is_dir()
     {
-        warnings.push("配置的声音目录在本机不存在，请使用项目内配音目录或重新选择".to_owned());
+        warnings
+            .push("配置的声音目录在本机不存在，请使用项目内 公共素材/音色/ 或重新选择".to_owned());
     }
     if let Some(characters) = metadata.libraries.characters.as_deref() {
         if !characters.trim().is_empty() && !Path::new(characters.trim()).is_dir() {
@@ -450,12 +510,12 @@ pub fn save_project_meta(root: &Path, metadata: &ProjectMeta) -> Result<ProjectM
     Ok(metadata.clone())
 }
 
-pub fn update_project_policy(
+pub fn update_project_defaults(
     root: &Path,
-    policy: Option<GenerationPolicyOverride>,
+    defaults: Option<ProjectDefaults>,
 ) -> Result<ProjectMeta> {
     let (mut meta, _) = load_project(root)?;
-    meta.policy = policy;
+    meta.defaults = defaults;
     save_project_meta(root, &meta)
 }
 
@@ -546,7 +606,14 @@ pub fn create_project(
             characters: characters.clone(),
             voices: voices.clone().unwrap_or_default(),
         },
-        policy: None,
+        defaults: Some(ProjectDefaults {
+            fps: default_fps(),
+            aspect_ratio: default_aspect_ratio(),
+            preview_width: default_preview_width(),
+            preview_height: default_preview_height(),
+            final_width: default_final_width(),
+            final_height: default_final_height(),
+        }),
     };
     atomic_write(&meta_file, &serde_json::to_vec_pretty(&metadata)?, true)?;
 
@@ -574,7 +641,7 @@ pub fn create_project(
     create_document(&root, "AGENTS.md", &agents_content)?;
     atomic_write(
         &root.join("assets.json"),
-        b"{\n  \"schemaVersion\": 2,\n  \"assets\": []\n}\n",
+        b"{\n  \"schemaVersion\": 3,\n  \"assets\": []\n}\n",
         true,
     )?;
     Ok(root)
@@ -591,6 +658,24 @@ pub fn media_kind(path: &Path) -> Option<&'static str> {
         "mp3" | "wav" | "flac" | "ogg" | "m4a" => Some("audio"),
         "mp4" | "webm" | "mov" => Some("video"),
         _ => None,
+    }
+}
+
+pub fn asset_kind(path: &Path) -> &'static str {
+    if let Some(kind) = media_kind(path) {
+        return kind;
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "blend" | "glb" | "gltf" | "fbx" | "obj" => "model",
+        "bvh" => "motion",
+        "py" => "script",
+        "md" | "txt" | "json" | "csv" | "srt" | "ass" | "sh" | "bat" => "text",
+        _ => "other",
     }
 }
 

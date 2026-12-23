@@ -8,7 +8,7 @@ import { visit } from "unist-util-visit";
 const docs = readdirSync("doc").sort();
 assert.deepEqual(
   docs.map((name) => name.slice(0, 2)),
-  ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11"],
+  ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"],
 );
 
 const files = [

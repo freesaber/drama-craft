@@ -1,21 +1,27 @@
-pub mod audio;
+pub mod assets;
+pub mod blender;
+pub mod db;
 pub mod episodes;
 pub mod ffmpeg;
-pub mod generation;
+pub mod lipsync;
 pub mod naming;
 pub mod prefs;
+pub mod render_worker_client;
 pub mod service;
 pub mod settings;
 pub mod storage;
 pub mod templates;
+pub mod tts;
 pub mod xiaoyunque;
 
-use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use storage::{AppError, Result};
 use tauri::{Manager, State};
@@ -23,6 +29,9 @@ use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
 struct Sessions(Mutex<HashMap<String, PathBuf>>);
+
+#[derive(Default)]
+struct CancelRegistry(Mutex<HashMap<String, Arc<AtomicBool>>>);
 
 #[derive(serde::Serialize)]
 struct Opened {
@@ -115,6 +124,110 @@ fn root_for(state: &State<Sessions>, handle: &str) -> Result<PathBuf> {
         .get(handle)
         .cloned()
         .ok_or_else(|| AppError::new("session", "请重新打开项目"))
+}
+
+fn copy_file_to_clipboard(path: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = path.replace('\'', "''");
+        let is_image = matches!(
+            Path::new(path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif")
+        );
+        let script = if is_image {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                 $p = '{escaped}'; \
+                 $data = New-Object System.Windows.Forms.DataObject; \
+                 $files = New-Object System.Collections.Specialized.StringCollection; \
+                 [void]$files.Add($p); \
+                 $data.SetFileDropList($files); \
+                 try {{ $img = [System.Drawing.Image]::FromFile($p); $data.SetImage($img); }} catch {{}}; \
+                 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true);"
+            )
+        } else {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $files = New-Object System.Collections.Specialized.StringCollection; \
+                 [void]$files.Add('{escaped}'); \
+                 [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
+            )
+        };
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| AppError::new("media", format!("复制文件失败：{e}")))?;
+        if !status.success() {
+            return Err(AppError::new("media", "复制文件到剪贴板失败"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err(AppError::new("media", "当前系统暂不支持直接复制文件"))
+    }
+}
+
+fn reveal_file_in_os(target: &Path) -> Result<()> {
+    let path_str = storage::regular_path(target);
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{path_str}"));
+        } else if let Some(parent) = target.parent() {
+            cmd.arg(storage::regular_path(parent));
+        } else {
+            cmd.arg(path_str);
+        }
+        cmd.spawn()
+            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = target.parent().unwrap_or(target);
+        std::process::Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
+        Ok(())
+    }
+}
+
+fn project_media_target(root: &Path, document: &str, reference: &str) -> Result<PathBuf> {
+    let norm_ref = reference.trim().replace('\\', "/");
+    if norm_ref.is_empty()
+        || norm_ref
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(AppError::new("media", "无效的素材路径"));
+    }
+    if norm_ref.starts_with(&format!("{}/", storage::SHARED_ASSETS_DIR))
+        || document.trim().is_empty()
+    {
+        return storage::safe_relative_path(root, &norm_ref, false, false);
+    }
+    let norm_doc = document.trim().replace('\\', "/");
+    let doc_parent = Path::new(&norm_doc)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let combined = if doc_parent.is_empty() {
+        norm_ref
+    } else {
+        format!("{doc_parent}/{norm_ref}")
+    };
+    storage::safe_relative_path(root, &combined, false, false)
 }
 
 #[tauri::command]
@@ -214,18 +327,32 @@ fn project_fingerprint(state: State<Sessions>, handle: String) -> Result<String>
 fn list_shared_assets(
     state: State<Sessions>,
     handle: String,
-) -> Result<Vec<episodes::SharedAssetFile>> {
-    with_root(&state, &handle, episodes::list_shared_assets)
+) -> Result<Vec<assets::SharedAssetFile>> {
+    with_root(&state, &handle, assets::list_shared_assets)
 }
 
 #[tauri::command]
-fn update_project_policy(
+fn read_assets_catalog(state: State<Sessions>, handle: String) -> Result<assets::AssetCatalog> {
+    with_root(&state, &handle, assets::read_assets)
+}
+
+#[tauri::command]
+fn upsert_asset(
     state: State<Sessions>,
     handle: String,
-    policy: Option<settings::GenerationPolicyOverride>,
-) -> Result<storage::ProjectMeta> {
+    entry: assets::AssetEntry,
+) -> Result<assets::AssetCatalog> {
+    with_root(&state, &handle, |root| assets::upsert_asset(root, entry))
+}
+
+#[tauri::command]
+fn delete_asset(
+    state: State<Sessions>,
+    handle: String,
+    asset_id: String,
+) -> Result<assets::AssetCatalog> {
     with_root(&state, &handle, |root| {
-        storage::update_project_policy(root, policy)
+        assets::delete_asset(root, &asset_id)
     })
 }
 
@@ -292,20 +419,6 @@ fn save_manifest(
 }
 
 #[tauri::command]
-fn set_episode_approval(
-    state: State<Sessions>,
-    handle: String,
-    episode: String,
-    gate: String,
-    approved: bool,
-    note: Option<String>,
-) -> Result<episodes::EpisodeManifest> {
-    with_root(&state, &handle, |root| {
-        episodes::set_approval(root, &episode, &gate, approved, note)
-    })
-}
-
-#[tauri::command]
 fn upsert_shot(
     state: State<Sessions>,
     handle: String,
@@ -328,49 +441,6 @@ fn delete_shot(
     with_root(&state, &handle, |root| {
         episodes::delete_shot(root, &episode, &shot_id)
     })
-}
-
-#[tauri::command]
-async fn merge_episode_v2(
-    state: State<'_, Sessions>,
-    handle: String,
-    episode: String,
-    videos: Option<Vec<String>>,
-    note: Option<String>,
-) -> Result<service::MergeEpisodeResult> {
-    let root = root_for(&state, &handle)?;
-    let note = note.unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        service::merge_episode(&root, &episode, videos.as_deref(), &note)
-    })
-    .await
-    .map_err(|e| AppError::new("ffmpeg", e.to_string()))?
-}
-
-#[tauri::command]
-async fn extract_contact_sheet(
-    state: State<'_, Sessions>,
-    handle: String,
-    episode: String,
-    video: String,
-    cols: Option<u32>,
-    rows: Option<u32>,
-) -> Result<String> {
-    let root = root_for(&state, &handle)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let (dir_name, _) = episodes::resolve_episode_dir(&root, &episode)?;
-        let doc_rel = episodes::document_rel_path(&dir_name);
-        ffmpeg::extract_contact_sheet(
-            &root,
-            &doc_rel,
-            &video,
-            cols.unwrap_or(3),
-            rows.unwrap_or(2),
-            None,
-        )
-    })
-    .await
-    .map_err(|e| AppError::new("ffmpeg", e.to_string()))?
 }
 
 #[tauri::command]
@@ -410,191 +480,62 @@ fn open_media(
 }
 
 #[tauri::command]
-fn import_generation_media(
-    state: State<Sessions>,
-    handle: String,
-    document: String,
-    source: String,
-    shot_id: String,
-    slot: String,
-) -> Result<String> {
-    with_root(&state, &handle, |root| {
-        generation::import_media(root, &document, &source, &shot_id, &slot)
-    })
-}
-
-#[tauri::command]
 fn replace_shared_asset(
     state: State<Sessions>,
     handle: String,
     source: String,
     relative_path: String,
 ) -> Result<String> {
-    let normalized = relative_path.trim().replace('\\', "/");
-    if normalized.is_empty()
-        || !normalized.starts_with("公共素材/")
-        || normalized
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err(AppError::new(
-            "media",
-            "只能替换项目 公共素材/ 目录内的文件",
-        ));
-    }
     let src_path = Path::new(source.trim());
     if !src_path.is_file() {
         return Err(AppError::new("media", "所选源文件不存在"));
     }
     with_root(&state, &handle, |root| {
-        let mut target = root.to_path_buf();
-        for seg in normalized.split('/') {
-            target.push(seg);
-        }
+        let target = storage::safe_shared_asset_path(root, &relative_path, false)?;
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
+            fs::create_dir_all(parent)
                 .map_err(|e| AppError::new("media", format!("创建目标目录失败：{e}")))?;
         }
-        std::fs::copy(src_path, &target)
+        fs::copy(src_path, &target)
             .map_err(|e| AppError::new("media", format!("覆盖素材文件失败：{e}")))?;
         Ok(storage::regular_path(&target))
     })
 }
 
-fn shared_asset_target(root: &Path, relative_path: &str) -> Result<std::path::PathBuf> {
-    let normalized = relative_path.trim().replace('\\', "/");
-    if normalized.is_empty()
-        || !normalized.starts_with("公共素材/")
-        || normalized
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err(AppError::new(
-            "media",
-            "只能操作项目 公共素材/ 目录内的文件",
-        ));
-    }
-    let mut target = root.to_path_buf();
-    for seg in normalized.split('/') {
-        target.push(seg);
-    }
-    Ok(target)
+#[tauri::command]
+fn copy_shared_asset(state: State<Sessions>, handle: String, relative_path: String) -> Result<()> {
+    let path = with_root(&state, &handle, |root| {
+        let target = storage::safe_shared_asset_path(root, &relative_path, true)?;
+        Ok(storage::regular_path(&target))
+    })?;
+    copy_file_to_clipboard(&path)
 }
 
-fn project_media_target(
-    root: &Path,
-    document: &str,
-    reference: &str,
-) -> Result<std::path::PathBuf> {
-    let norm_ref = reference.trim().replace('\\', "/");
-    if norm_ref.is_empty()
-        || norm_ref
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err(AppError::new("media", "无效的素材路径"));
-    }
-    let mut target = root.to_path_buf();
-    if norm_ref.starts_with("公共素材/") || document.trim().is_empty() {
-        for seg in norm_ref.split('/') {
-            target.push(seg);
-        }
-    } else {
-        let norm_doc = document.trim().replace('\\', "/");
-        if norm_doc
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-        {
-            return Err(AppError::new("media", "无效的分集文档路径"));
-        }
-        let doc_parent = Path::new(&norm_doc)
-            .parent()
-            .unwrap_or_else(|| Path::new(""));
-        for comp in doc_parent.components() {
-            target.push(comp);
-        }
-        for seg in norm_ref.split('/') {
-            target.push(seg);
-        }
-    }
-    Ok(target)
+#[tauri::command]
+fn reveal_shared_asset(
+    state: State<Sessions>,
+    handle: String,
+    relative_path: String,
+) -> Result<()> {
+    let target = with_root(&state, &handle, |root| {
+        storage::safe_shared_asset_path(root, &relative_path, false)
+    })?;
+    reveal_file_in_os(&target)
 }
 
-fn copy_file_to_clipboard(path: &str) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let escaped = path.replace('\'', "''");
-        let is_image = matches!(
-            Path::new(path)
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .as_deref(),
-            Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif")
-        );
-        let script = if is_image {
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-                 $p = '{escaped}'; \
-                 $data = New-Object System.Windows.Forms.DataObject; \
-                 $files = New-Object System.Collections.Specialized.StringCollection; \
-                 [void]$files.Add($p); \
-                 $data.SetFileDropList($files); \
-                 try {{ $img = [System.Drawing.Image]::FromFile($p); $data.SetImage($img); }} catch {{}}; \
-                 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true);"
-            )
-        } else {
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
-                 $files = New-Object System.Collections.Specialized.StringCollection; \
-                 [void]$files.Add('{escaped}'); \
-                 [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
-            )
-        };
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| AppError::new("media", format!("复制文件失败：{e}")))?;
-        if !status.success() {
-            return Err(AppError::new("media", "复制文件到剪贴板失败"));
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = path;
-        Err(AppError::new("media", "当前系统暂不支持直接复制文件"))
-    }
-}
-
-fn reveal_file_in_os(target: &Path) -> Result<()> {
-    let path_str = storage::regular_path(target);
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = std::process::Command::new("explorer");
-        if target.is_file() {
-            cmd.arg(format!("/select,{path_str}"));
-        } else if let Some(parent) = target.parent() {
-            cmd.arg(storage::regular_path(parent));
-        } else {
-            cmd.arg(path_str);
-        }
-        cmd.spawn()
-            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let dir = target.parent().unwrap_or(target);
-        std::process::Command::new("open")
-            .arg(dir)
-            .spawn()
-            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
-        Ok(())
-    }
+#[tauri::command]
+fn open_in_blender(
+    app: tauri::AppHandle,
+    state: State<Sessions>,
+    handle: String,
+    document: String,
+    reference: String,
+) -> Result<()> {
+    let p = read_prefs(&app)?;
+    let target = with_root(&state, &handle, |root| {
+        project_media_target(root, &document, &reference)
+    })?;
+    blender::open_in_blender(&p.blender, &target)
 }
 
 #[tauri::command]
@@ -612,10 +553,10 @@ fn replace_project_media(
     with_root(&state, &handle, |root| {
         let target = project_media_target(root, &document, &reference)?;
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
+            fs::create_dir_all(parent)
                 .map_err(|e| AppError::new("media", format!("创建目标目录失败：{e}")))?;
         }
-        std::fs::copy(src_path, &target)
+        fs::copy(src_path, &target)
             .map_err(|e| AppError::new("media", format!("覆盖素材文件失败：{e}")))?;
         Ok(storage::regular_path(&target))
     })
@@ -639,62 +580,6 @@ fn copy_project_media(
 }
 
 #[tauri::command]
-fn copy_project_media_batch(
-    state: State<Sessions>,
-    handle: String,
-    document: String,
-    references: Vec<String>,
-) -> Result<usize> {
-    let paths = with_root(&state, &handle, |root| {
-        let mut out = Vec::new();
-        for reference in references {
-            if let Ok(target) = project_media_target(root, &document, &reference) {
-                if target.is_file() {
-                    out.push(storage::regular_path(&target));
-                }
-            }
-        }
-        Ok(out)
-    })?;
-    if paths.is_empty() {
-        return Err(AppError::new("media", "没有可复制的本地文件"));
-    }
-    if paths.len() == 1 {
-        copy_file_to_clipboard(&paths[0])?;
-        return Ok(1);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let adds = paths
-            .iter()
-            .map(|p| format!("[void]$files.Add('{}');", p.replace('\'', "''")))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $files = New-Object System.Collections.Specialized.StringCollection; \
-             {adds} \
-             [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
-        );
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| AppError::new("media", format!("批量复制文件失败：{e}")))?;
-        if !status.success() {
-            return Err(AppError::new("media", "批量复制文件到剪贴板失败"));
-        }
-        Ok(paths.len())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err(AppError::new("media", "当前系统暂不支持批量复制文件"))
-    }
-}
-
-#[tauri::command]
 fn reveal_project_media(
     state: State<Sessions>,
     handle: String,
@@ -705,99 +590,6 @@ fn reveal_project_media(
         project_media_target(root, &document, &reference)
     })?;
     reveal_file_in_os(&target)
-}
-
-#[tauri::command]
-fn copy_shared_asset(state: State<Sessions>, handle: String, relative_path: String) -> Result<()> {
-    let path = with_root(&state, &handle, |root| {
-        let target = shared_asset_target(root, &relative_path)?;
-        if !target.is_file() {
-            return Err(AppError::new("media", "文件在本机不存在"));
-        }
-        Ok(storage::regular_path(&target))
-    })?;
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let escaped = path.replace('\'', "''");
-        let is_image = matches!(
-            Path::new(&path)
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .as_deref(),
-            Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif")
-        );
-        let script = if is_image {
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-                 $p = '{escaped}'; \
-                 $data = New-Object System.Windows.Forms.DataObject; \
-                 $files = New-Object System.Collections.Specialized.StringCollection; \
-                 [void]$files.Add($p); \
-                 $data.SetFileDropList($files); \
-                 try {{ $img = [System.Drawing.Image]::FromFile($p); $data.SetImage($img); }} catch {{}}; \
-                 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true);"
-            )
-        } else {
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
-                 $files = New-Object System.Collections.Specialized.StringCollection; \
-                 [void]$files.Add('{escaped}'); \
-                 [System.Windows.Forms.Clipboard]::SetFileDropList($files);"
-            )
-        };
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| AppError::new("media", format!("复制文件失败：{e}")))?;
-        if !status.success() {
-            return Err(AppError::new("media", "复制文件到剪贴板失败"));
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = path;
-        Err(AppError::new("media", "当前系统暂不支持直接复制图片文件"))
-    }
-}
-
-#[tauri::command]
-fn reveal_shared_asset(
-    state: State<Sessions>,
-    handle: String,
-    relative_path: String,
-) -> Result<()> {
-    let target = with_root(&state, &handle, |root| {
-        shared_asset_target(root, &relative_path)
-    })?;
-    let path_str = storage::regular_path(&target);
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = std::process::Command::new("explorer");
-        if target.is_file() {
-            cmd.arg(format!("/select,{path_str}"));
-        } else if let Some(parent) = target.parent() {
-            cmd.arg(storage::regular_path(parent));
-        } else {
-            cmd.arg(path_str);
-        }
-        cmd.spawn()
-            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let dir = target.parent().unwrap_or(target.as_path());
-        std::process::Command::new("open")
-            .arg(dir)
-            .spawn()
-            .map_err(|e| AppError::new("media", format!("打开目录失败：{e}")))?;
-        Ok(())
-    }
 }
 
 #[tauri::command]
@@ -922,43 +714,57 @@ fn open_in_terminal(path: String) -> Result<()> {
 }
 
 #[tauri::command]
-fn get_generation_settings(app: tauri::AppHandle) -> Result<settings::Configuration> {
-    Ok(prefs::resolved_generation_config(&read_prefs(&app)?).0)
-}
-
-#[tauri::command]
-fn get_model_catalog(
+fn detect_blender(
     app: tauri::AppHandle,
-    state: State<Sessions>,
-    handle: Option<String>,
-) -> Result<prefs::ModelCatalog> {
+    override_path: Option<String>,
+) -> Result<blender::BlenderInfo> {
     let p = read_prefs(&app)?;
-    let project_override = if let Some(h) = handle {
-        let root = root_for(&state, &h)?;
-        storage::load_project(&root)
-            .ok()
-            .and_then(|(m, _)| m.policy)
-    } else {
-        None
-    };
-    Ok(prefs::model_catalog(&p, project_override.as_ref(), None))
+    let target = override_path
+        .as_deref()
+        .unwrap_or(&p.blender.executable_path);
+    Ok(blender::detect_blender(target))
 }
 
 #[tauri::command]
-fn get_generation_authorization(app: tauri::AppHandle, provider_id: String) -> Result<String> {
+fn get_api_settings(app: tauri::AppHandle) -> Result<settings::Configuration> {
+    Ok(prefs::resolved_api_config(&read_prefs(&app)?).0)
+}
+
+#[tauri::command]
+fn get_model_catalog(app: tauri::AppHandle) -> Result<prefs::ModelCatalog> {
+    Ok(prefs::model_catalog(&read_prefs(&app)?))
+}
+
+#[tauri::command]
+fn get_provider_authorization(app: tauri::AppHandle, provider_id: String) -> Result<String> {
     let p = read_prefs(&app)?;
-    let (config, provider_tokens) = prefs::resolved_generation_config(&p);
-    if !config
-        .providers
-        .iter()
-        .any(|provider| provider.id == provider_id)
-    {
+    let (config, tokens) = prefs::resolved_api_config(&p);
+    if !config.providers.iter().any(|prov| prov.id == provider_id) {
         return Err(AppError::new("config", "密钥没有对应的平台账号"));
     }
-    Ok(provider_tokens
-        .get(&provider_id)
-        .cloned()
-        .unwrap_or_default())
+    Ok(tokens.get(&provider_id).cloned().unwrap_or_default())
+}
+
+#[tauri::command]
+fn save_studio_settings(
+    app: tauri::AppHandle,
+    configuration: settings::Configuration,
+    authorizations: HashMap<String, String>,
+    blender_config: settings::BlenderConfig,
+) -> Result<prefs::ModelCatalog> {
+    let mut cfg = configuration.normalize()?;
+    let mut p = read_prefs(&app)?;
+    prefs::update_provider_authorizations(&mut p, &cfg, authorizations)?;
+    for prov in &mut cfg.providers {
+        prov.has_authorization = !prefs::provider_authorization(&p, &prov.id).is_empty();
+    }
+    for prof in &mut cfg.profiles {
+        prof.has_authorization = !prefs::provider_authorization(&p, &prof.provider_id).is_empty();
+    }
+    p.api_configuration = cfg;
+    p.blender = blender_config.normalize();
+    write_prefs(&app, &p)?;
+    Ok(prefs::model_catalog(&p))
 }
 
 #[tauri::command]
@@ -971,158 +777,203 @@ async fn check_provider_balance(
 }
 
 #[tauri::command]
-fn set_generation_settings(
-    app: tauri::AppHandle,
-    configuration: settings::Configuration,
-    authorizations: HashMap<String, String>,
-) -> Result<settings::Configuration> {
-    let mut config = configuration.normalize()?;
-    let mut p = read_prefs(&app)?;
-    let (_, migrated_tokens) = prefs::resolved_generation_config(&p);
-    for (id, token) in migrated_tokens {
-        p.provider_authorizations.entry(id).or_insert(token);
-    }
-    prefs::update_provider_authorizations(&mut p, &config, authorizations)?;
-    for provider in &mut config.providers {
-        provider.has_authorization = !prefs::provider_authorization(&p, &provider.id).is_empty();
-    }
-    for profile in &mut config.profiles {
-        profile.has_authorization =
-            !prefs::provider_authorization(&p, &profile.provider_id).is_empty();
-    }
-    p.generation_configuration = config.clone();
-    p.generation_authorizations.clear();
-    p.generation_base_url.clear();
-    p.audio_configuration = audio::Configuration::default();
-    p.audio_authorizations.clear();
-    write_prefs(&app, &p)?;
-    Ok(config)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManualSubmitPayload {
-    episode: String,
-    shot_id: String,
-    route_id: String,
-    tier: Option<String>,
-    resolution: String,
-    duration: i16,
-    prompt: String,
-    seed: Option<i64>,
-    task_mode: Option<String>,
-    image_refs: Vec<String>,
-    audio_refs: Vec<String>,
-}
-
-/// Manual trigger from the desktop review workbench (bypasses agent approval gates,
-/// while still logging into the shared SQLite ledger and updating manifest on finish).
-#[tauri::command]
-async fn submit_generation(
+async fn synthesize_shot_tts(
     app: tauri::AppHandle,
     state: State<'_, Sessions>,
     handle: String,
-    payload: ManualSubmitPayload,
-) -> Result<service::SubmitVideoResult> {
+    episode: String,
+    shot_id: String,
+    line_id: Option<String>,
+    route_id: Option<String>,
+    force: Option<bool>,
+) -> Result<Vec<db::TtsJobRecord>> {
     let root = root_for(&state, &handle)?;
     let p = read_prefs(&app)?;
-    service::submit_video(
+    service::synthesize_shot(
         &root,
         &p,
-        service::SubmitVideoRequest {
-            episode: payload.episode,
-            shot_id: payload.shot_id,
-            route: Some(payload.route_id),
-            tier: payload.tier.unwrap_or_else(|| "manual".into()),
-            resolution: Some(payload.resolution),
-            duration: Some(payload.duration),
-            prompt: Some(payload.prompt),
-            seed: payload.seed,
-            task_mode: payload.task_mode,
-            image_refs: Some(payload.image_refs),
-            audio_refs: Some(payload.audio_refs),
-            enforce_guardrails: false,
-        },
+        &episode,
+        &shot_id,
+        line_id.as_deref(),
+        route_id.as_deref(),
+        force.unwrap_or(false),
     )
     .await
 }
 
 #[tauri::command]
-async fn poll_generation(
+async fn synthesize_episode_tts(
+    app: tauri::AppHandle,
+    state: State<'_, Sessions>,
+    handle: String,
+    episode: String,
+    route_id: Option<String>,
+    force: Option<bool>,
+) -> Result<Vec<db::TtsJobRecord>> {
+    let root = root_for(&state, &handle)?;
+    let p = read_prefs(&app)?;
+    service::synthesize_episode(
+        &root,
+        &p,
+        &episode,
+        route_id.as_deref(),
+        force.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+fn import_line_audio(
+    state: State<Sessions>,
+    handle: String,
+    episode: String,
+    shot_id: String,
+    line_id: String,
+    source: String,
+) -> Result<db::TtsJobRecord> {
+    with_root(&state, &handle, |root| {
+        tts::import_line_audio(root, &episode, &shot_id, &line_id, Path::new(source.trim()))
+    })
+}
+
+#[tauri::command]
+async fn submit_render(
+    app: tauri::AppHandle,
+    state: State<'_, Sessions>,
+    cancels: State<'_, CancelRegistry>,
+    handle: String,
+    request: service::SubmitRenderRequest,
+) -> Result<service::SubmitRenderResult> {
+    let root = root_for(&state, &handle)?;
+    let data_dir = app_data_dir(&app)?;
+    let p = read_prefs(&app)?;
+    let flag = Arc::new(AtomicBool::new(false));
+    let key = format!("{}:{}", request.episode, request.shot_id);
+    if let Ok(mut map) = cancels.0.lock() {
+        map.insert(key.clone(), flag.clone());
+    }
+    let result = if matches!(request.backend.as_str(), "http_worker") {
+        service::submit_render(&root, &p, Some(&data_dir), request, Some(flag)).await
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            tauri::async_runtime::block_on(service::submit_render(
+                &root,
+                &p,
+                Some(&data_dir),
+                request,
+                Some(flag),
+            ))
+        })
+        .await
+        .map_err(|e| AppError::new("blender", e.to_string()))?
+    };
+    if let Ok(mut map) = cancels.0.lock() {
+        map.remove(&key);
+    }
+    result
+}
+
+#[tauri::command]
+fn cancel_render(
+    cancels: State<'_, CancelRegistry>,
+    episode: String,
+    shot_id: String,
+) -> Result<()> {
+    let key = format!("{episode}:{shot_id}");
+    if let Ok(map) = cancels.0.lock() {
+        if let Some(flag) = map.get(&key) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn poll_render(
     app: tauri::AppHandle,
     state: State<'_, Sessions>,
     handle: String,
     task_id: String,
-) -> Result<generation::GenerationRecord> {
+) -> Result<db::RenderJobRecord> {
     let root = root_for(&state, &handle)?;
     let p = read_prefs(&app)?;
-    Ok(service::poll_task(&root, &p, &task_id, false).await?.0)
+    render_worker_client::poll_render(&root, &p, &task_id).await
 }
 
 #[tauri::command]
-async fn poll_all_active(
-    app: tauri::AppHandle,
-    state: State<'_, Sessions>,
-    handle: String,
-    episode: Option<String>,
-) -> Result<Vec<generation::GenerationRecord>> {
-    let root = root_for(&state, &handle)?;
-    let p = read_prefs(&app)?;
-    let records = if let Some(ep) = episode.as_deref().filter(|s| !s.trim().is_empty()) {
-        let (dir_name, _) = episodes::resolve_episode_dir(&root, ep)?;
-        generation::list_by_document(&root, &episodes::document_rel_path(&dir_name))?
-    } else {
-        generation::list_all(&root, 200)?
-    };
-    let mut updated = Vec::new();
-    for item in records
-        .into_iter()
-        .filter(|r| !generation::is_terminal_status(&r.status))
-    {
-        if let Ok((rec, _)) = service::poll_task(&root, &p, &item.task_id, false).await {
-            updated.push(rec);
-        }
-    }
-    Ok(updated)
-}
-
-#[tauri::command]
-fn generation_history(
-    state: State<Sessions>,
-    handle: String,
-    document: String,
-    shot_id: String,
-) -> Result<Vec<generation::GenerationRecord>> {
-    with_root(&state, &handle, |root| {
-        generation::history(root, &document, &shot_id)
-    })
-}
-
-#[tauri::command]
-fn list_episode_generations(
+fn import_rendered_video(
     state: State<Sessions>,
     handle: String,
     episode: String,
-) -> Result<Vec<generation::GenerationRecord>> {
+    shot_id: String,
+    source: String,
+    tier: String,
+) -> Result<db::RenderJobRecord> {
     with_root(&state, &handle, |root| {
-        let (dir_name, _) = episodes::resolve_episode_dir(root, &episode)?;
-        generation::list_by_document(root, &episodes::document_rel_path(&dir_name))
+        service::import_rendered_video(root, &episode, &shot_id, Path::new(source.trim()), &tier)
     })
 }
 
 #[tauri::command]
-fn list_all_generations(
+async fn mux_shot_dialogue(
+    state: State<'_, Sessions>,
+    handle: String,
+    episode: String,
+    shot_id: String,
+    video_ref: Option<String>,
+) -> Result<String> {
+    let root = root_for(&state, &handle)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        service::mux_shot_dialogue(&root, &episode, &shot_id, video_ref.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::new("ffmpeg", e.to_string()))?
+}
+
+#[tauri::command]
+async fn merge_episode(
+    state: State<'_, Sessions>,
+    handle: String,
+    episode: String,
+    videos: Option<Vec<String>>,
+    note: Option<String>,
+    auto_mux: Option<bool>,
+) -> Result<service::MergeEpisodeResult> {
+    let root = root_for(&state, &handle)?;
+    let note = note.unwrap_or_default();
+    let mux = auto_mux.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        service::merge_episode(&root, &episode, videos.as_deref(), &note, mux)
+    })
+    .await
+    .map_err(|e| AppError::new("ffmpeg", e.to_string()))?
+}
+
+#[tauri::command]
+fn list_episode_render_jobs(
+    state: State<Sessions>,
+    handle: String,
+    episode: String,
+) -> Result<Vec<db::RenderJobRecord>> {
+    with_root(&state, &handle, |root| {
+        let (dir_name, _) = episodes::resolve_episode_dir(root, &episode)?;
+        db::list_render_jobs_by_document(root, &episodes::document_rel_path(&dir_name))
+    })
+}
+
+#[tauri::command]
+fn list_all_render_jobs(
     state: State<Sessions>,
     handle: String,
     limit: Option<usize>,
-) -> Result<Vec<generation::GenerationRecord>> {
+) -> Result<Vec<db::RenderJobRecord>> {
     with_root(&state, &handle, |root| {
-        generation::list_all(root, limit.unwrap_or(200))
+        db::list_all_render_jobs(root, limit.unwrap_or(200))
     })
 }
 
 #[tauri::command]
-fn delete_generation(
+fn delete_render_job(
     state: State<Sessions>,
     handle: String,
     document: String,
@@ -1130,7 +981,27 @@ fn delete_generation(
     task_id: String,
 ) -> Result<()> {
     with_root(&state, &handle, |root| {
-        generation::delete(root, &document, &shot_id, &task_id)
+        let _ = db::delete_render_job(root, &document, &shot_id, &task_id)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn list_all_tts_jobs(
+    state: State<Sessions>,
+    handle: String,
+    limit: Option<usize>,
+) -> Result<Vec<db::TtsJobRecord>> {
+    with_root(&state, &handle, |root| {
+        db::list_all_tts_jobs(root, limit.unwrap_or(200))
+    })
+}
+
+#[tauri::command]
+fn delete_tts_job(state: State<Sessions>, handle: String, task_id: String) -> Result<()> {
+    with_root(&state, &handle, |root| {
+        let _ = db::delete_tts_job(root, &task_id)?;
+        Ok(())
     })
 }
 
@@ -1181,6 +1052,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Sessions::default())
+        .manage(CancelRegistry::default())
         .invoke_handler(tauri::generate_handler![
             inspect_directory,
             open_project,
@@ -1189,27 +1061,25 @@ pub fn run() {
             scan_project,
             project_fingerprint,
             list_shared_assets,
-            update_project_policy,
+            read_assets_catalog,
+            upsert_asset,
+            delete_asset,
             read_document,
             save_document,
             list_episodes,
             init_episode,
             load_episode,
             save_manifest,
-            set_episode_approval,
             upsert_shot,
             delete_shot,
-            merge_episode_v2,
-            extract_contact_sheet,
             resolve_media,
             open_media,
-            import_generation_media,
             replace_shared_asset,
             copy_shared_asset,
             reveal_shared_asset,
+            open_in_blender,
             replace_project_media,
             copy_project_media,
-            copy_project_media_batch,
             reveal_project_media,
             get_preferences,
             remove_recent,
@@ -1218,21 +1088,29 @@ pub fn run() {
             cli_executable_path,
             open_directory,
             open_in_terminal,
-            get_generation_settings,
+            detect_blender,
+            get_api_settings,
             get_model_catalog,
-            get_generation_authorization,
+            get_provider_authorization,
+            save_studio_settings,
             check_provider_balance,
-            set_generation_settings,
-            submit_generation,
-            poll_generation,
-            poll_all_active,
-            generation_history,
-            list_episode_generations,
-            list_all_generations,
-            delete_generation,
+            synthesize_shot_tts,
+            synthesize_episode_tts,
+            import_line_audio,
+            submit_render,
+            cancel_render,
+            poll_render,
+            import_rendered_video,
+            mux_shot_dialogue,
+            merge_episode,
+            list_episode_render_jobs,
+            list_all_render_jobs,
+            delete_render_job,
+            list_all_tts_jobs,
+            delete_tts_job,
             trim_media,
             export_video_frame,
-            export_video_tail_frame
+            export_video_tail_frame,
         ])
         .run(tauri::generate_context!())
         .expect("Unable to start DramaCraft");

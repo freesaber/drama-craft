@@ -1,12 +1,9 @@
-use crate::storage::{AppError, Result};
 use std::{fs, path::Path};
 
 const AGENTS_TEMPLATE: &str = include_str!("../../resources/templates/AGENTS.md");
 const OUTLINE_TEMPLATE: &str = include_str!("../../resources/templates/outline.md");
 const CHARACTERS_TEMPLATE: &str = include_str!("../../resources/templates/characters.md");
-const GUIDE_WAN: &str = include_str!("../../resources/templates/model-guides/wan.md");
-const GUIDE_SEEDANCE: &str = include_str!("../../resources/templates/model-guides/seedance.md");
-const GUIDE_H3: &str = include_str!("../../resources/templates/model-guides/h3.md");
+const BLENDER_BUILD_SHOT: &str = include_str!("../../resources/templates/blender/build_shot.py");
 
 fn load_template(data_dir: Option<&Path>, relative: &str, fallback: &str) -> String {
     if let Some(dir) = data_dir {
@@ -34,7 +31,7 @@ pub fn render_agents(
     let voice_text = voice_dir
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or("未配置（可使用项目内配音目录或稍后在设置中指定）");
+        .unwrap_or("未配置（可使用项目内 公共素材/音色/ 或稍后在设置中指定）");
     let char_text = character_dir
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -71,25 +68,6 @@ pub fn render_characters(data_dir: Option<&Path>, project_name: &str) -> String 
         .replace("{{PROJECT_NAME}}", project_name)
 }
 
-pub fn model_guide(data_dir: Option<&Path>, family: &str) -> Result<String> {
-    let key = family.trim().to_ascii_lowercase();
-    match key.as_str() {
-        "wan" | "happywan" => Ok(load_template(data_dir, "model-guides/wan.md", GUIDE_WAN)),
-        "seedance" => Ok(load_template(
-            data_dir,
-            "model-guides/seedance.md",
-            GUIDE_SEEDANCE,
-        )),
-        "h3" | "minimax" | "minimax-h3" => {
-            Ok(load_template(data_dir, "model-guides/h3.md", GUIDE_H3))
-        }
-        _ => Err(AppError::new(
-            "input",
-            format!("未知模型参考卡片：{family}（可选 wan、seedance、h3）"),
-        )),
-    }
-}
-
-pub fn available_guides() -> &'static [&'static str] {
-    &["wan", "seedance", "h3"]
+pub fn blender_build_shot_script(data_dir: Option<&Path>) -> String {
+    load_template(data_dir, "blender/build_shot.py", BLENDER_BUILD_SHOT)
 }

@@ -1,19 +1,12 @@
-import type { SharedAssetFile } from "./types";
-
-export interface CharacterAssetBinding {
-  id?: string;
-  name?: string;
-  file?: string;
-  voice?: string;
-}
+import type { AssetEntry, SharedAssetFile } from "./types";
 
 export interface SharedAssetCardItem {
   key: string;
   file: SharedAssetFile;
   category: string;
-  characterId?: string;
-  characterName?: string;
-  voice?: string;
+  entry?: AssetEntry;
+  voiceRef?: string;
+  thumbnail?: string;
   isCharacter: boolean;
 }
 
@@ -27,139 +20,124 @@ function fileStem(pathOrName: string): string {
   return (dot > 0 ? base.slice(0, dot) : base).trim().toLocaleLowerCase();
 }
 
-export function parseCharacterAssetBindings(
-  raw: string | null,
-): CharacterAssetBinding[] {
-  if (!raw) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !Array.isArray((parsed as { assets?: unknown }).assets)
-  ) {
-    return [];
-  }
-  const result: CharacterAssetBinding[] = [];
-  for (const item of (parsed as { assets: unknown[] }).assets) {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      continue;
-    }
-    const record = item as Record<string, unknown>;
-    if (record.type !== "character") continue;
-    const file =
-      typeof record.file === "string" && record.file.trim()
-        ? normalizeRelPath(record.file)
-        : undefined;
-    const voice =
-      typeof record.voice === "string" && record.voice.trim()
-        ? normalizeRelPath(record.voice)
-        : undefined;
-    const id =
-      typeof record.id === "string" && record.id.trim()
-        ? record.id.trim()
-        : undefined;
-    const name =
-      typeof record.name === "string" && record.name.trim()
-        ? record.name.trim()
-        : undefined;
-    result.push({ id, name, file, voice });
-  }
-  return result;
-}
-
 export function groupSharedAssets(
-  assets: SharedAssetFile[],
-  bindings: CharacterAssetBinding[],
+  files: SharedAssetFile[],
+  entries: AssetEntry[],
 ): SharedAssetCardItem[] {
-  const assetByPath = new Map<string, SharedAssetFile>();
-  for (const asset of assets) {
-    assetByPath.set(normalizeRelPath(asset.relativePath), asset);
+  const fileByPath = new Map<string, SharedAssetFile>();
+  for (const f of files) {
+    fileByPath.set(normalizeRelPath(f.relativePath), f);
   }
 
-  const bindingByFile = new Map<string, CharacterAssetBinding>();
-  const bindingByName = new Map<string, CharacterAssetBinding[]>();
-  for (const binding of bindings) {
-    if (binding.file && !bindingByFile.has(binding.file)) {
-      bindingByFile.set(binding.file, binding);
-    }
-    if (binding.name) {
-      const key = binding.name.toLocaleLowerCase();
-      const list = bindingByName.get(key) ?? [];
-      list.push(binding);
-      bindingByName.set(key, list);
-    }
-  }
-
+  const entryByFile = new Map<string, AssetEntry>();
+  const entryByName = new Map<string, AssetEntry[]>();
+  const consumedThumbnails = new Set<string>();
   const consumedVoices = new Set<string>();
-  const voiceByCharacterPath = new Map<string, string>();
-  const metaByCharacterPath = new Map<string, CharacterAssetBinding>();
 
-  // 1) Primary source: explicit bindings from assets.json
-  for (const asset of assets) {
-    if (asset.category !== "角色") continue;
-    const normPath = normalizeRelPath(asset.relativePath);
-    let binding = bindingByFile.get(normPath);
-    if (!binding) {
-      const matches = bindingByName.get(fileStem(asset.name)) ?? [];
-      if (matches.length === 1) {
-        binding = matches[0];
-      }
+  for (const entry of entries) {
+    const normFile = normalizeRelPath(entry.file);
+    if (normFile && !entryByFile.has(normFile)) {
+      entryByFile.set(normFile, entry);
     }
-    if (!binding) continue;
-    metaByCharacterPath.set(normPath, binding);
-    if (binding.voice) {
-      voiceByCharacterPath.set(normPath, binding.voice);
-      if (assetByPath.has(binding.voice)) {
-        consumedVoices.add(binding.voice);
-      }
+    const nameKey = entry.name.trim().toLocaleLowerCase();
+    if (nameKey) {
+      const list = entryByName.get(nameKey) ?? [];
+      list.push(entry);
+      entryByName.set(nameKey, list);
+    }
+    if (entry.thumbnail) {
+      const normThumb = normalizeRelPath(entry.thumbnail);
+      if (fileByPath.has(normThumb)) consumedThumbnails.add(normThumb);
+    }
+    if (entry.voice?.refPath) {
+      const normVoice = normalizeRelPath(entry.voice.refPath);
+      if (fileByPath.has(normVoice)) consumedVoices.add(normVoice);
     }
   }
 
-  // 2) Fallback: unique stem match for character images without an explicit voice
+  // Fallback: match `<name>.thumb.png` or `<name>.png` next to a 3D file, and stem-match character voices.
   const unconsumedVoiceByStem = new Map<string, SharedAssetFile[]>();
-  for (const asset of assets) {
-    if (asset.category !== "音色" || asset.kind !== "audio") continue;
-    const normPath = normalizeRelPath(asset.relativePath);
-    if (consumedVoices.has(normPath)) continue;
-    const stem = fileStem(asset.name);
-    if (!stem) continue;
-    const list = unconsumedVoiceByStem.get(stem) ?? [];
-    list.push(asset);
-    unconsumedVoiceByStem.set(stem, list);
+  for (const f of files) {
+    if (f.category === "音色" && f.kind === "audio") {
+      const norm = normalizeRelPath(f.relativePath);
+      if (consumedVoices.has(norm)) continue;
+      const stem = fileStem(f.name);
+      if (!stem) continue;
+      const list = unconsumedVoiceByStem.get(stem) ?? [];
+      list.push(f);
+      unconsumedVoiceByStem.set(stem, list);
+    }
   }
 
-  for (const asset of assets) {
-    if (asset.category !== "角色" || asset.kind !== "image") continue;
-    const normPath = normalizeRelPath(asset.relativePath);
-    if (voiceByCharacterPath.has(normPath)) continue;
-    const matches = unconsumedVoiceByStem.get(fileStem(asset.name)) ?? [];
-    if (matches.length === 1) {
-      const voicePath = normalizeRelPath(matches[0].relativePath);
-      voiceByCharacterPath.set(normPath, voicePath);
-      consumedVoices.add(voicePath);
+  // Pass 1: pair unique stem voices to character assets regardless of input ordering.
+  const autoVoiceByModelPath = new Map<string, string>();
+  for (const f of files) {
+    const norm = normalizeRelPath(f.relativePath);
+    let entry = entryByFile.get(norm);
+    if (!entry) {
+      const matches = entryByName.get(fileStem(f.name)) ?? [];
+      if (matches.length === 1) entry = matches[0];
+    }
+    const isCharacter = f.category === "角色" || entry?.type === "character";
+    if (!isCharacter || entry?.voice?.refPath?.trim()) continue;
+    const stemMatches = unconsumedVoiceByStem.get(fileStem(f.name)) ?? [];
+    if (stemMatches.length === 1) {
+      const voiceNorm = normalizeRelPath(stemMatches[0].relativePath);
+      autoVoiceByModelPath.set(norm, voiceNorm);
+      consumedVoices.add(voiceNorm);
     }
   }
 
   const items: SharedAssetCardItem[] = [];
-  for (const asset of assets) {
-    const normPath = normalizeRelPath(asset.relativePath);
-    if (asset.category === "音色" && consumedVoices.has(normPath)) {
-      continue;
+  for (const f of files) {
+    const norm = normalizeRelPath(f.relativePath);
+    if (f.category === "音色" && consumedVoices.has(norm)) continue;
+    if (consumedThumbnails.has(norm)) continue;
+    if (f.kind === "image" && /\.thumb\./i.test(f.name)) {
+      // Hide standalone auto-named sidecar thumbnails when paired with a sibling 3D file.
+      const baseStem = f.name.replace(/\.thumb\.[^.]+$/i, "").toLocaleLowerCase();
+      const hasSibling = files.some(
+        (other) =>
+          other.relativePath !== f.relativePath &&
+          other.category === f.category &&
+          (other.kind === "model" || other.kind === "motion") &&
+          fileStem(other.name) === baseStem,
+      );
+      if (hasSibling) continue;
     }
-    const isCharacter = asset.category === "角色";
-    const meta = isCharacter ? metaByCharacterPath.get(normPath) : undefined;
+
+    let entry = entryByFile.get(norm);
+    if (!entry) {
+      const matches = entryByName.get(fileStem(f.name)) ?? [];
+      if (matches.length === 1) entry = matches[0];
+    }
+
+    const isCharacter = f.category === "角色" || entry?.type === "character";
+    const voiceRef = entry?.voice?.refPath?.trim()
+      ? normalizeRelPath(entry.voice.refPath)
+      : autoVoiceByModelPath.get(norm);
+
+    let thumbnail = entry?.thumbnail?.trim()
+      ? normalizeRelPath(entry.thumbnail)
+      : undefined;
+    if (!thumbnail && (f.kind === "model" || f.kind === "motion")) {
+      const targetStem = fileStem(f.name);
+      const sibling = files.find(
+        (other) =>
+          other.category === f.category &&
+          other.kind === "image" &&
+          other.name.replace(/\.thumb\.[^.]+$/i, "").toLocaleLowerCase() === targetStem,
+      );
+      if (sibling) thumbnail = normalizeRelPath(sibling.relativePath);
+    }
+
     items.push({
-      key: asset.relativePath,
-      file: asset,
-      category: asset.category,
-      characterId: meta?.id,
-      characterName: meta?.name,
-      voice: isCharacter ? voiceByCharacterPath.get(normPath) : undefined,
+      key: f.relativePath,
+      file: f,
+      category: f.category,
+      entry,
+      voiceRef,
+      thumbnail,
       isCharacter,
     });
   }

@@ -1,65 +1,61 @@
 import { useMemo, useState } from "react";
 import { api, errorMessage } from "./api";
 import { ui } from "./i18n";
-import type { GenerationRecord, Project } from "./types";
+import type { Project, RenderJobRecord, TtsJobRecord } from "./types";
+
+function formatElapsed(ms?: number | null) {
+  if (ms === null || ms === undefined) return "—";
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function episodeLabel(doc: string) {
+  const parts = doc.split("/");
+  return parts[0] === "episodes" && parts[1] ? parts[1] : doc;
+}
 
 function isTerminal(status: string) {
   return [
     "completed",
     "success",
     "succeeded",
+    "exported",
+    "imported",
     "failed",
     "error",
     "cancelled",
     "canceled",
-    "unknown",
     "download_failed",
   ].includes(status.toLowerCase());
 }
 
-function episodeLabelFromDoc(doc: string) {
-  const parts = doc.split("/");
-  return parts[0] === "episodes" && parts[1] ? parts[1] : doc;
-}
-
 export default function TasksView({
   project,
-  records,
+  renderJobs,
+  ttsJobs,
   onReload,
-  onPlay,
+  onPlayRender,
 }: {
   project: Project;
-  records: GenerationRecord[];
+  renderJobs: RenderJobRecord[];
+  ttsJobs: TtsJobRecord[];
   onReload: () => Promise<void>;
-  onPlay: (record: GenerationRecord) => void;
+  onPlayRender: (job: RenderJobRecord) => void;
 }) {
-  const [filterStatus, setFilterStatus] = useState("all");
-  const [filterTier, setFilterTier] = useState("all");
+  const [tab, setTab] = useState<"render" | "tts">("render");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const activeCount = useMemo(
-    () => records.filter((r) => !isTerminal(r.status)).length,
-    [records],
+  const activeRenderCount = useMemo(
+    () => renderJobs.filter((r) => !isTerminal(r.status)).length,
+    [renderJobs],
   );
 
-  const visible = useMemo(
-    () =>
-      records.filter((r) => {
-        if (filterStatus === "active" && isTerminal(r.status)) return false;
-        if (filterStatus === "completed" && !["completed", "success", "succeeded"].includes(r.status.toLowerCase())) return false;
-        if (filterStatus === "failed" && !["failed", "error", "download_failed"].includes(r.status.toLowerCase())) return false;
-        if (filterTier !== "all" && (r.tier ?? "manual") !== filterTier) return false;
-        return true;
-      }),
-    [records, filterStatus, filterTier],
-  );
-
-  const pollAll = async () => {
+  const pollRender = async (taskId: string) => {
     setBusy(true);
     setError("");
     try {
-      await api.pollAllActive(project.handle);
+      await api.pollRender(project.handle, taskId);
       await onReload();
     } catch (e) {
       setError(errorMessage(e));
@@ -68,11 +64,11 @@ export default function TasksView({
     }
   };
 
-  const pollOne = async (taskId: string) => {
+  const deleteRender = async (job: RenderJobRecord) => {
     setBusy(true);
     setError("");
     try {
-      await api.pollGeneration(project.handle, taskId);
+      await api.deleteRenderJob(project.handle, job.document, job.shotId, job.taskId);
       await onReload();
     } catch (e) {
       setError(errorMessage(e));
@@ -81,16 +77,11 @@ export default function TasksView({
     }
   };
 
-  const removeOne = async (record: GenerationRecord) => {
+  const deleteTts = async (job: TtsJobRecord) => {
     setBusy(true);
     setError("");
     try {
-      await api.deleteGeneration(
-        project.handle,
-        record.document,
-        record.shotId,
-        record.taskId,
-      );
+      await api.deleteTtsJob(project.handle, job.taskId);
       await onReload();
     } catch (e) {
       setError(errorMessage(e));
@@ -103,37 +94,25 @@ export default function TasksView({
     <div className="studio-page">
       <header className="studio-page-header">
         <div>
-          <h2>任务记录</h2>
+          <h2>任务账本（SQLite）</h2>
           <p className="muted">
-            查看本项目中所有自动与手动提交的生成记录，当前进行中 {activeCount} 条。
+            记录所有本地 Blender 装配/预览、导出渲染包、云端 Worker 渲染与逐句 TTS 配音任务（进行中 {activeRenderCount}）。
           </p>
         </div>
-        <div className="inline-actions">
-          <select
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
-          >
-            <option value="all">全部状态 ({records.length})</option>
-            <option value="active">进行中 ({activeCount})</option>
-            <option value="completed">已完成</option>
-            <option value="failed">失败</option>
-          </select>
-          <select
-            value={filterTier}
-            onChange={(e) => setFilterTier(e.target.value)}
-          >
-            <option value="all">全部画质</option>
-            <option value="draft">低清</option>
-            <option value="final">高清</option>
-            <option value="manual">手动</option>
-          </select>
+        <div className="mode-switch">
           <button
             type="button"
-            className="primary-button"
-            disabled={busy || activeCount === 0}
-            onClick={() => void pollAll()}
+            aria-pressed={tab === "render"}
+            onClick={() => setTab("render")}
           >
-            {busy ? "刷新中…" : `刷新进行中 (${activeCount})`}
+            渲染任务 ({renderJobs.length})
+          </button>
+          <button
+            type="button"
+            aria-pressed={tab === "tts"}
+            onClick={() => setTab("tts")}
+          >
+            TTS 配音 ({ttsJobs.length})
           </button>
         </div>
       </header>
@@ -144,9 +123,101 @@ export default function TasksView({
         </p>
       )}
 
-      {!visible.length ? (
+      {tab === "render" ? (
+        !renderJobs.length ? (
+          <div className="empty-panel">
+            <p className="muted">暂无渲染任务记录。</p>
+          </div>
+        ) : (
+          <div className="project-list-panel">
+            <div className="project-table-scroll">
+              <table className="project-table tasks-table">
+                <thead>
+                  <tr>
+                    <th>分集 / 镜号</th>
+                    <th>方式 / 引擎</th>
+                    <th>规格 / 帧范围</th>
+                    <th>状态 / 进度</th>
+                    <th>耗时</th>
+                    <th>产物 / 错误</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {renderJobs.map((job) => {
+                    const terminal = isTerminal(job.status);
+                    const isVideo = Boolean(job.localFile?.toLowerCase().endsWith(".mp4"));
+                    return (
+                      <tr key={job.taskId}>
+                        <td>
+                          <strong>{episodeLabel(job.document)}</strong>
+                          <div className="muted">{job.shotId}</div>
+                        </td>
+                        <td>
+                          <div>{ui.labels.backend(job.backend)}</div>
+                          <small className="muted">{ui.labels.engine(job.engine)}</small>
+                        </td>
+                        <td>
+                          <div>{job.resolution} · {job.samples} smp</div>
+                          <small className="muted">
+                            {job.frameStart}–{job.frameEnd}f @ {job.fps}fps
+                          </small>
+                        </td>
+                        <td>
+                          <span className={`pill status-${job.status.toLowerCase()}`}>
+                            {ui.labels.jobStatus(job.status)}
+                          </span>
+                          {job.progressTotal > 0 && (
+                            <div className="muted">
+                              {job.progressFrame}/{job.progressTotal}f
+                            </div>
+                          )}
+                        </td>
+                        <td>{formatElapsed(job.elapsedMs)}</td>
+                        <td className="task-detail-cell">
+                          {job.localFile && <code>{job.localFile}</code>}
+                          {job.error && <div className="warning-text">{job.error}</div>}
+                        </td>
+                        <td>
+                          <div className="inline-actions">
+                            {isVideo && (
+                              <button type="button" onClick={() => onPlayRender(job)}>
+                                播放
+                              </button>
+                            )}
+                            {job.backend === "http_worker" &&
+                              (!terminal || job.status === "download_failed") && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void pollRender(job.taskId)}
+                                >
+                                  刷新
+                                </button>
+                              )}
+                            {terminal && (
+                              <button
+                                type="button"
+                                className="danger-button"
+                                disabled={busy}
+                                onClick={() => void deleteRender(job)}
+                              >
+                                删除
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      ) : !ttsJobs.length ? (
         <div className="empty-panel">
-          <p className="muted">暂无匹配的生成记录。</p>
+          <p className="muted">暂无 TTS 配音任务记录。</p>
         </div>
       ) : (
         <div className="project-list-panel">
@@ -154,83 +225,58 @@ export default function TasksView({
             <table className="project-table tasks-table">
               <thead>
                 <tr>
-                  <th>分集 / 镜号</th>
+                  <th>分集 / 镜号 / 句号</th>
+                  <th>角色 / 台词</th>
                   <th>平台 / 模型</th>
-                  <th>画质 / 分辨率</th>
+                  <th>真实时长</th>
                   <th>状态</th>
-                  <th>本地文件 / 错误</th>
-                  <th>时间</th>
+                  <th>音频 / 错误</th>
                   <th>操作</th>
                 </tr>
               </thead>
               <tbody>
-                {visible.map((record) => {
-                  const terminal = isTerminal(record.status);
-                  return (
-                    <tr key={record.taskId}>
-                      <td>
-                        <strong>{episodeLabelFromDoc(record.document)}</strong>
-                        <div className="muted">{record.shotId} · {ui.generation.durationLabel(record.duration)}</div>
-                      </td>
-                      <td>
-                        <div>{ui.labels.platform(record.platform)}</div>
-                        <small className="muted">{record.model || record.provider?.profileId || "—"}</small>
-                      </td>
-                      <td>
-                        <span className={`pill tier-${record.tier ?? "manual"}`}>
-                          {ui.labels.tier(record.tier)}
-                        </span>
-                        <div className="muted">{record.resolution}</div>
-                      </td>
-                      <td>
-                        <span className={`pill status-${record.status.toLowerCase()}`}>
-                          {ui.generation.status(record.status)}
-                        </span>
-                      </td>
-                      <td className="task-detail-cell">
-                        {record.localFile && <code>{record.localFile}</code>}
-                        {record.error && (
-                          <div className="warning-text" title={record.error}>
-                            {record.error}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <small className="muted">
-                          {new Date(record.createdAt).toLocaleString("zh-CN")}
-                        </small>
-                      </td>
-                      <td>
-                        <div className="inline-actions">
-                          {record.localFile && (
-                            <button type="button" onClick={() => onPlay(record)}>
-                              播放
-                            </button>
-                          )}
-                          {(!terminal || record.status === "download_failed") && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void pollOne(record.taskId)}
-                            >
-                              {record.status === "download_failed" ? "重试下载" : "刷新"}
-                            </button>
-                          )}
-                          {terminal && (
-                            <button
-                              type="button"
-                              className="danger-button"
-                              disabled={busy}
-                              onClick={() => void removeOne(record)}
-                            >
-                              删除
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {ttsJobs.map((job) => (
+                  <tr key={job.taskId}>
+                    <td>
+                      <strong>{episodeLabel(job.document)}</strong>
+                      <div className="muted">
+                        {job.shotId} · {job.lineId}
+                      </div>
+                    </td>
+                    <td>
+                      <div>{job.speaker || job.characterId}</div>
+                      <small className="muted">{job.text}</small>
+                    </td>
+                    <td>
+                      <div>{ui.labels.platform(job.platform)}</div>
+                      <small className="muted">{job.model || "—"}</small>
+                    </td>
+                    <td>
+                      {job.durationSec ? `${job.durationSec.toFixed(2)}s` : "—"}
+                    </td>
+                    <td>
+                      <span className={`pill status-${job.status.toLowerCase()}`}>
+                        {ui.labels.jobStatus(job.status)}
+                      </span>
+                    </td>
+                    <td className="task-detail-cell">
+                      {job.localFile && <code>{job.localFile}</code>}
+                      {job.error && <div className="warning-text">{job.error}</div>}
+                    </td>
+                    <td>
+                      {isTerminal(job.status) && (
+                        <button
+                          type="button"
+                          className="danger-button"
+                          disabled={busy}
+                          onClick={() => void deleteTts(job)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

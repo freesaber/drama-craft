@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, chooseDirectory, desktop, errorMessage } from "./api";
-import { VideoApiDialog } from "./ApiSettingsDialog";
 import EpisodeWorkbench from "./EpisodeWorkbench";
 import Preview from "./Preview";
+import SettingsDialog from "./SettingsDialog";
 import SharedAssetsView from "./SharedAssetsView";
 import TasksView from "./TasksView";
 import VideoPlayerModal from "./VideoPlayerModal";
@@ -13,22 +13,21 @@ import {
   projectPageCount,
 } from "./projectList";
 import type {
+  AssetEntry,
+  BlenderConfig,
+  BlenderInfo,
   Candidate,
+  CatalogRoute,
   DocumentEntry,
   EpisodeDetail,
   EpisodeSummary,
-  GenerationPolicy,
-  GenerationRecord,
-  GenerationSettings,
   Project,
   Recent,
+  RenderJobRecord,
   SharedAssetFile,
   Snapshot,
+  TtsJobRecord,
 } from "./types";
-import {
-  DEFAULT_GENERATION_POLICY,
-  migrateGenerationSettings,
-} from "./videoWorkflows";
 
 type WorkspaceTarget =
   | { kind: "episode"; dirName: string }
@@ -36,14 +35,18 @@ type WorkspaceTarget =
   | { kind: "shared" }
   | { kind: "tasks" };
 
-const EMPTY_SETTINGS: GenerationSettings = {
-  schemaVersion: 2,
-  providers: [],
-  profiles: [],
-  activeProfileId: "",
-  activeProfileIds: {},
-  defaultResolution: "480p横(16:9)",
-  policy: DEFAULT_GENERATION_POLICY,
+const DEFAULT_BLENDER_CFG: BlenderConfig = {
+  executablePath: "",
+  detectedVersion: "",
+  defaultEngine: "workbench",
+  previewWidth: 640,
+  previewHeight: 360,
+  finalWidth: 1920,
+  finalHeight: 1080,
+  previewSamples: 16,
+  finalSamples: 64,
+  defaultFps: 24,
+  finalOutputMode: "png_sequence",
 };
 
 function displayPath(raw: string) {
@@ -58,21 +61,21 @@ export default function App() {
   const [documents, setDocuments] = useState<DocumentEntry[]>([]);
   const [episodes, setEpisodes] = useState<EpisodeSummary[]>([]);
   const [sharedAssets, setSharedAssets] = useState<SharedAssetFile[]>([]);
-  const [allRecords, setAllRecords] = useState<GenerationRecord[]>([]);
+  const [assetCatalog, setAssetCatalog] = useState<AssetEntry[]>([]);
+  const [allRenderJobs, setAllRenderJobs] = useState<RenderJobRecord[]>([]);
+  const [allTtsJobs, setAllTtsJobs] = useState<TtsJobRecord[]>([]);
   const [target, setTarget] = useState<WorkspaceTarget>({ kind: "doc", path: "剧本大纲.md" });
   const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetail | null>(null);
-  const [episodeRecords, setEpisodeRecords] = useState<GenerationRecord[]>([]);
+  const [episodeRenderJobs, setEpisodeRenderJobs] = useState<RenderJobRecord[]>([]);
   const [docSnapshot, setDocSnapshot] = useState<Snapshot | null>(null);
   const [docDraft, setDocDraft] = useState("");
   const [docEditing, setDocEditing] = useState(false);
   const [docConflict, setDocConflict] = useState(false);
 
-  const [generationSettings, setGenerationSettings] =
-    useState<GenerationSettings>(EMPTY_SETTINGS);
-  const [effectivePolicy, setEffectivePolicy] = useState<GenerationPolicy>(
-    DEFAULT_GENERATION_POLICY,
-  );
-  const [apiDialogOpen, setApiDialogOpen] = useState(false);
+  const [blenderConfig, setBlenderConfig] = useState<BlenderConfig>(DEFAULT_BLENDER_CFG);
+  const [blenderInfo, setBlenderInfo] = useState<BlenderInfo | null>(null);
+  const [routes, setRoutes] = useState<CatalogRoute[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -85,17 +88,14 @@ export default function App() {
   const [newEpId, setNewEpId] = useState("");
   const [newEpTitle, setNewEpTitle] = useState("");
 
-  const [candidates, setCandidates] = useState<{
-    root: string;
-    list: Candidate[];
-  } | null>(null);
+  const [candidates, setCandidates] = useState<{ root: string; list: Candidate[] } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     item: Recent;
     name: string;
     renameFolder: boolean;
   } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Recent | null>(null);
-  const [globalPlayer, setGlobalPlayer] = useState<GenerationRecord | null>(null);
+  const [globalPlayer, setGlobalPlayer] = useState<RenderJobRecord | null>(null);
 
   const [refreshKey, setRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -120,14 +120,19 @@ export default function App() {
 
   const loadGlobalState = useCallback(async () => {
     if (!desktop) return;
-    const [prefs, gen] = await Promise.all([
+    const [prefs, catalog] = await Promise.all([
       api.preferences(),
-      api.generationSettings(),
+      api.modelCatalog(),
     ]);
     setRecent(prefs.recent);
-    const migrated = migrateGenerationSettings(gen);
-    setGenerationSettings(migrated);
-    setEffectivePolicy(migrated.policy ?? DEFAULT_GENERATION_POLICY);
+    setBlenderConfig(catalog.blender);
+    setRoutes(catalog.routes);
+    try {
+      const info = await api.detectBlender(catalog.blender.executablePath);
+      setBlenderInfo(info);
+    } catch {
+      setBlenderInfo(null);
+    }
   }, []);
 
   useEffect(() => {
@@ -136,33 +141,40 @@ export default function App() {
 
   const refreshWorkspace = useCallback(
     async (activeProject: Project, bumpMedia = false) => {
-      const [scanRes, eps, shared, catalog] = await Promise.all([
+      const [scanRes, eps, shared, assetsCat, catalog] = await Promise.all([
         api.scan(activeProject.handle),
         api.listEpisodes(activeProject.handle),
         api.sharedAssets(activeProject.handle),
-        api.modelCatalog(activeProject.handle),
+        api.readAssetsCatalog(activeProject.handle),
+        api.modelCatalog(),
       ]);
       setDocuments(scanRes.documents);
       setEpisodes(eps);
       setSharedAssets(shared);
-      setEffectivePolicy(catalog.policy);
+      setAssetCatalog(assetsCat.assets);
+      setBlenderConfig(catalog.blender);
+      setRoutes(catalog.routes);
 
       const current = targetRef.current;
       if (current.kind === "episode") {
         try {
           const [detail, recs] = await Promise.all([
             api.loadEpisode(activeProject.handle, current.dirName),
-            api.listEpisodeGenerations(activeProject.handle, current.dirName),
+            api.listEpisodeRenderJobs(activeProject.handle, current.dirName),
           ]);
           setEpisodeDetail(detail);
-          setEpisodeRecords(recs);
+          setEpisodeRenderJobs(recs);
         } catch {
           setEpisodeDetail(null);
-          setEpisodeRecords([]);
+          setEpisodeRenderJobs([]);
         }
       } else if (current.kind === "tasks") {
-        const recs = await api.listAllGenerations(activeProject.handle, 250);
-        setAllRecords(recs);
+        const [renders, tts] = await Promise.all([
+          api.listAllRenderJobs(activeProject.handle, 250),
+          api.listAllTtsJobs(activeProject.handle, 250),
+        ]);
+        setAllRenderJobs(renders);
+        setAllTtsJobs(tts);
       } else if (current.kind === "doc") {
         try {
           const snap = await api.read(activeProject.handle, current.path);
@@ -181,14 +193,11 @@ export default function App() {
           setDocSnapshot(null);
         }
       }
-      if (bumpMedia) {
-        setRefreshKey((k) => k + 1);
-      }
+      if (bumpMedia) setRefreshKey((k) => k + 1);
     },
     [],
   );
 
-  // Load selected view whenever target changes
   useEffect(() => {
     if (!project) return;
     setDocEditing(false);
@@ -196,7 +205,6 @@ export default function App() {
     void refreshWorkspace(project, false).catch((e) => setError(errorMessage(e)));
   }, [project, target, refreshWorkspace]);
 
-  // Automatic file-change detection via lightweight backend fingerprint + focus check
   useEffect(() => {
     if (!project) return;
     let alive = true;
@@ -214,7 +222,7 @@ export default function App() {
         // ignore transient polling error
       }
     };
-    const timer = window.setInterval(() => void check(), 2200);
+    const timer = window.setInterval(() => void check(), 2600);
     const onFocus = () => void check();
     window.addEventListener("focus", onFocus);
     return () => {
@@ -235,9 +243,7 @@ export default function App() {
           return;
         }
       }
-      if (project) {
-        await api.close(project.handle).catch(() => {});
-      }
+      if (project) await api.close(project.handle).catch(() => {});
       const opened = await api.open(path);
       fingerprintRef.current = "";
       setCandidates(null);
@@ -246,7 +252,7 @@ export default function App() {
       if (eps.length > 0) {
         setTarget({ kind: "episode", dirName: eps[0].dirName });
       } else {
-        setTarget({ kind: "doc", path: "剧本大纲.md" });
+        setTarget({ kind: "shared" });
       }
       if (opened.warning) setNotice(opened.warning);
       const prefs = await api.preferences();
@@ -293,9 +299,7 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      if (project) {
-        await api.close(project.handle).catch(() => {});
-      }
+      if (project) await api.close(project.handle).catch(() => {});
       const opened = await api.create(
         newParent.trim(),
         newName.trim(),
@@ -305,8 +309,8 @@ export default function App() {
       fingerprintRef.current = "";
       setCreateOpen(false);
       setProject(opened);
-      setTarget({ kind: "doc", path: "AGENTS.md" });
-      setNotice("项目已创建");
+      setTarget({ kind: "shared" });
+      setNotice("v3 3D 项目已创建");
       const prefs = await api.preferences();
       setRecent(prefs.recent);
     } catch (e) {
@@ -338,9 +342,7 @@ export default function App() {
   };
 
   const goHome = async () => {
-    if (project) {
-      await api.close(project.handle).catch(() => {});
-    }
+    if (project) await api.close(project.handle).catch(() => {});
     setProject(null);
     setEpisodeDetail(null);
     setDocSnapshot(null);
@@ -351,12 +353,7 @@ export default function App() {
   const saveCurrentDoc = async () => {
     if (!project || target.kind !== "doc" || !docSnapshot) return;
     try {
-      const saved = await api.save(
-        project.handle,
-        target.path,
-        docDraft,
-        docSnapshot.hash,
-      );
+      const saved = await api.save(project.handle, target.path, docDraft, docSnapshot.hash);
       setDocSnapshot(saved);
       setDocDraft(saved.text);
       setDocEditing(false);
@@ -402,12 +399,18 @@ export default function App() {
         </div>
 
         <div className="inline-actions">
+          <span
+            className={`pill ${blenderInfo?.found ? "status-completed" : "status-pending"}`}
+            title={blenderInfo?.warning || blenderInfo?.executablePath || ""}
+          >
+            {blenderInfo?.found ? `Blender ${blenderInfo.version}` : "未检测 Blender"}
+          </span>
           <button
             type="button"
             disabled={!desktop || busy}
-            onClick={() => setApiDialogOpen(true)}
+            onClick={() => setSettingsOpen(true)}
           >
-            模型设置
+            设置
           </button>
         </div>
       </header>
@@ -492,26 +495,16 @@ export default function App() {
                       <td className="project-directory">{displayPath(item.path)}</td>
                       <td>
                         <div className="inline-actions nowrap-actions">
-                          <button
-                            type="button"
-                            onClick={() => void api.openInTerminal(item.path)}
-                          >
+                          <button type="button" onClick={() => void api.openInTerminal(item.path)}>
                             终端
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void api.openDirectory(item.path)}
-                          >
+                          <button type="button" onClick={() => void api.openDirectory(item.path)}>
                             目录
                           </button>
                           <button
                             type="button"
                             onClick={() =>
-                              setRenameTarget({
-                                item,
-                                name: item.name,
-                                renameFolder: false,
-                              })
+                              setRenameTarget({ item, name: item.name, renameFolder: false })
                             }
                           >
                             重命名
@@ -579,16 +572,10 @@ export default function App() {
               >
                 复制路径
               </button>
-              <button
-                type="button"
-                onClick={() => void api.openInTerminal(project.root)}
-              >
+              <button type="button" onClick={() => void api.openInTerminal(project.root)}>
                 在终端打开
               </button>
-              <button
-                type="button"
-                onClick={() => void api.openDirectory(project.root)}
-              >
+              <button type="button" onClick={() => void api.openDirectory(project.root)}>
                 打开目录
               </button>
             </div>
@@ -596,9 +583,7 @@ export default function App() {
             <button
               type="button"
               onClick={() =>
-                void refreshWorkspace(project, true).then(() =>
-                  setNotice("已刷新"),
-                )
+                void refreshWorkspace(project, true).then(() => setNotice("已刷新"))
               }
             >
               刷新
@@ -624,37 +609,28 @@ export default function App() {
                 </div>
                 <div className="sidebar-list">
                   {episodes.map((ep) => {
-                    const active =
-                      target.kind === "episode" && target.dirName === ep.dirName;
+                    const active = target.kind === "episode" && target.dirName === ep.dirName;
                     return (
                       <button
                         key={ep.dirName}
                         type="button"
                         className={`sidebar-item${active ? " is-active" : ""}`}
-                        onClick={() =>
-                          setTarget({ kind: "episode", dirName: ep.dirName })
-                        }
+                        onClick={() => setTarget({ kind: "episode", dirName: ep.dirName })}
                       >
                         <div className="sidebar-item-title">
                           <strong>{ep.episodeId}</strong> {ep.title}
                         </div>
                         <div className="sidebar-item-meta">
                           <span>
-                            {ep.shotCount} 镜 · 成片 {ep.finalCount}
+                            {ep.shotCount} 镜 · 配音 {ep.ttsReadyCount}/{ep.lineCount}
                           </span>
-                          <span>
-                            {ep.approvals.script.approved && ep.approvals.upscale.approved
-                              ? "剧本✓ 高清✓"
-                              : ep.approvals.script.approved
-                                ? "剧本✓"
-                                : "待审"}
-                          </span>
+                          <span>成片 {ep.finalCount}</span>
                         </div>
                       </button>
                     );
                   })}
                   {!episodes.length && (
-                    <p className="sidebar-empty">暂无分集，点击「+ 新建」开始第一集，或使用 AI 助手创建。</p>
+                    <p className="sidebar-empty">暂无分集，点击「+ 新建」开始第一集。</p>
                   )}
                 </div>
               </section>
@@ -669,14 +645,14 @@ export default function App() {
                     className={`sidebar-item${target.kind === "shared" ? " is-active" : ""}`}
                     onClick={() => setTarget({ kind: "shared" })}
                   >
-                    公共素材库 ({sharedAssets.length})
+                    3D 资产库 ({sharedAssets.length})
                   </button>
                   <button
                     type="button"
                     className={`sidebar-item${target.kind === "tasks" ? " is-active" : ""}`}
                     onClick={() => setTarget({ kind: "tasks" })}
                   >
-                    任务记录
+                    任务账本
                   </button>
                 </div>
               </section>
@@ -687,8 +663,7 @@ export default function App() {
                 </div>
                 <div className="sidebar-list">
                   {documents.map((doc) => {
-                    const active =
-                      target.kind === "doc" && target.path === doc.path;
+                    const active = target.kind === "doc" && target.path === doc.path;
                     return (
                       <button
                         key={doc.path}
@@ -709,15 +684,14 @@ export default function App() {
                 <EpisodeWorkbench
                   project={project}
                   detail={episodeDetail}
-                  records={episodeRecords}
-                  sharedAssets={sharedAssets}
-                  settings={generationSettings}
-                  effectivePolicy={effectivePolicy}
+                  renderJobs={episodeRenderJobs}
+                  assetCatalog={assetCatalog}
+                  blenderConfig={blenderConfig}
+                  routes={routes}
                   refreshKey={refreshKey}
                   onReload={() => refreshWorkspace(project, true)}
                   onNotify={setNotice}
                   onError={setError}
-                  onOpenSettings={() => setApiDialogOpen(true)}
                   onOpenDoc={(path) => setTarget({ kind: "doc", path })}
                 />
               )}
@@ -732,15 +706,17 @@ export default function App() {
                   project={project}
                   assets={sharedAssets}
                   refreshKey={refreshKey}
+                  onNotify={setNotice}
                 />
               )}
 
               {target.kind === "tasks" && (
                 <TasksView
                   project={project}
-                  records={allRecords}
+                  renderJobs={allRenderJobs}
+                  ttsJobs={allTtsJobs}
                   onReload={() => refreshWorkspace(project, true)}
-                  onPlay={(rec) => setGlobalPlayer(rec)}
+                  onPlayRender={(job) => setGlobalPlayer(job)}
                 />
               )}
 
@@ -749,9 +725,7 @@ export default function App() {
                   <header className="studio-page-header">
                     <div>
                       <h2>{target.path}</h2>
-                      <p className="muted">
-                        支持查看与编辑，保存时自动检查外部修改。
-                      </p>
+                      <p className="muted">支持查看与编辑，保存时自动检查外部修改。</p>
                     </div>
                     <div className="inline-actions">
                       {docEditing ? (
@@ -826,14 +800,16 @@ export default function App() {
         </div>
       )}
 
-      {apiDialogOpen && (
-        <VideoApiDialog
-          busy={busy}
-          onClose={() => setApiDialogOpen(false)}
-          onSaved={(saved) => {
-            const migrated = migrateGenerationSettings(saved);
-            setGenerationSettings(migrated);
-            setEffectivePolicy(migrated.policy ?? DEFAULT_GENERATION_POLICY);
+      {settingsOpen && (
+        <SettingsDialog
+          onClose={() => setSettingsOpen(false)}
+          onSaved={(catalog) => {
+            setBlenderConfig(catalog.blender);
+            setRoutes(catalog.routes);
+            void api
+              .detectBlender(catalog.blender.executablePath)
+              .then(setBlenderInfo)
+              .catch(() => {});
             setNotice("设置已保存");
             if (project) void refreshWorkspace(project, false);
           }}
@@ -848,9 +824,9 @@ export default function App() {
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2>新建短剧项目</h2>
+            <h2>新建 3D + TTS 短剧项目</h2>
             <p className="muted">
-              将在所选位置创建项目文件夹，用于管理剧本、公共素材与各集内容。
+              将在所选目录创建 v3 项目结构（公共素材/角色、场景、道具、动作、贴图、音色 + assets.json）。
             </p>
             <form onSubmit={(e) => void submitCreate(e)}>
               <label>
@@ -874,9 +850,7 @@ export default function App() {
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      void chooseDirectory().then((d) => d && setNewParent(d))
-                    }
+                    onClick={() => void chooseDirectory().then((d) => d && setNewParent(d))}
                   >
                     选择
                   </button>
@@ -887,32 +861,28 @@ export default function App() {
                 <div className="directory-input">
                   <input
                     value={newVoices}
-                    placeholder="留空则使用默认配音目录"
+                    placeholder="留空则使用默认音色目录"
                     onChange={(e) => setNewVoices(e.target.value)}
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      void chooseDirectory().then((d) => d && setNewVoices(d))
-                    }
+                    onClick={() => void chooseDirectory().then((d) => d && setNewVoices(d))}
                   >
                     选择
                   </button>
                 </div>
               </label>
               <label>
-                角色图目录（可选）
+                外部角色资产目录（可选）
                 <div className="directory-input">
                   <input
                     value={newChars}
-                    placeholder="留空则保存在项目公共素材中"
+                    placeholder="留空则保存在项目 公共素材/角色/"
                     onChange={(e) => setNewChars(e.target.value)}
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      void chooseDirectory().then((d) => d && setNewChars(d))
-                    }
+                    onClick={() => void chooseDirectory().then((d) => d && setNewChars(d))}
                   >
                     选择
                   </button>
@@ -943,9 +913,6 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <h2>新建分集</h2>
-            <p className="muted">
-              将为该集创建独立文件夹，用于分类存放剧本、素材、配音、视频与成片。
-            </p>
             <form onSubmit={(e) => void submitNewEpisode(e)}>
               <label>
                 集号
@@ -1078,9 +1045,7 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <h2>从列表移除</h2>
-            <p>
-              确定从项目列表中移除「{removeTarget.name}」？本地文件不会被删除。
-            </p>
+            <p>确定从项目列表中移除「{removeTarget.name}」？本地文件不会被删除。</p>
             <div className="modal-actions">
               <button type="button" onClick={() => setRemoveTarget(null)}>
                 取消
@@ -1112,14 +1077,6 @@ export default function App() {
           reference={globalPlayer.localFile}
           title={`${globalPlayer.shotId} · ${globalPlayer.resolution}`}
           refreshKey={refreshKey}
-          generation={{
-            prompt: globalPlayer.prompt,
-            duration: globalPlayer.duration,
-            resolution: globalPlayer.resolution,
-            seed: globalPlayer.seed,
-            taskId: globalPlayer.taskId,
-            createdAt: globalPlayer.createdAt,
-          }}
           onClose={() => setGlobalPlayer(null)}
         />
       )}

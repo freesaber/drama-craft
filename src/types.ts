@@ -1,24 +1,37 @@
-export type ProjectVideoModel = "h3" | "wan" | "seedance";
-export type SupportedVideoModel = ProjectVideoModel;
-export type WanTaskMode = "first_frame" | "reference";
-export type ApiPlatformType = "autodl" | "qianwen" | "xiaoyunque";
-export type RouteModality = "video" | "audio";
-export type GenerationTier = "draft" | "final" | "manual";
+export type ApiPlatformType = "autodl" | "qianwen" | "xiaoyunque" | "custom";
+export type RouteModality = "tts" | "render";
+export type RenderBackend =
+  | "assemble"
+  | "local_workbench"
+  | "local_eevee"
+  | "bundle_export"
+  | "http_worker";
+export type RenderEngine = "workbench" | "eevee" | "cycles";
+export type AssetType =
+  | "character"
+  | "scene"
+  | "prop"
+  | "motion"
+  | "texture"
+  | "voice";
+export type AssetKind =
+  | "image"
+  | "audio"
+  | "video"
+  | "model"
+  | "motion"
+  | "script"
+  | "text"
+  | "other";
 
-export interface GenerationPolicy {
-  primaryRouteId: string;
-  fallbackRouteIds: string[];
-  defaultAudioRouteId: string;
-  draftResolution: string;
-  finalResolution: string;
-  maxDraftAttempts: number;
-  maxFinalAttempts: number;
-  maxEpisodeJobs: number;
-  requireScriptApproval: boolean;
-  requireUpscaleApproval: boolean;
+export interface ProjectDefaults {
+  fps: number;
+  aspectRatio: string;
+  previewWidth: number;
+  previewHeight: number;
+  finalWidth: number;
+  finalHeight: number;
 }
-
-export type GenerationPolicyOverride = Partial<GenerationPolicy>;
 
 export interface ProjectMeta {
   id: string;
@@ -26,7 +39,7 @@ export interface ProjectMeta {
   formatVersion: number;
   layout: string;
   libraries: { characters?: string; voices?: string };
-  policy?: GenerationPolicyOverride | null;
+  defaults?: ProjectDefaults | null;
 }
 
 export interface Project {
@@ -54,6 +67,31 @@ export interface Recent {
   updatedAt?: string;
 }
 
+export interface BlenderConfig {
+  executablePath: string;
+  detectedVersion: string;
+  defaultEngine: RenderEngine;
+  previewWidth: number;
+  previewHeight: number;
+  finalWidth: number;
+  finalHeight: number;
+  previewSamples: number;
+  finalSamples: number;
+  defaultFps: number;
+  finalOutputMode: "png_sequence" | "mp4";
+}
+
+export interface BlenderInfo {
+  found: boolean;
+  executablePath: string;
+  version: string;
+  major: number;
+  minor: number;
+  source: string;
+  warning: string | null;
+  candidates: string[];
+}
+
 export interface PublicPreferences {
   recent: Recent[];
   newProjectDirectories?: {
@@ -62,6 +100,7 @@ export interface PublicPreferences {
     voiceDirectory: string;
   } | null;
   dataDir: string;
+  blender: BlenderConfig;
 }
 
 export interface Candidate {
@@ -91,94 +130,107 @@ export interface ApiProfile {
   id: string;
   name: string;
   type: ApiPlatformType;
-  /** 模型类型：video 或 audio，共用所属 PlatformAccount 密钥 */
-  modality?: RouteModality;
+  modality: RouteModality;
   providerId: string;
-  /** 可选提示词参考族标签（不再锁定项目） */
-  modelFamilies: ProjectVideoModel[];
+  model: string;
   submitUrl: string;
   queryUrl: string;
-  uploadUrl?: string;
-  resolutions: string;
-  defaultSeed: string;
-  model?: string;
-  audio?: boolean;
-  watermark?: boolean;
-  promptExtend?: boolean;
   hasAuthorization: boolean;
   notes?: string;
   tags?: string[];
 }
 
-export interface GenerationSettings {
-  schemaVersion?: number;
+export interface ApiConfiguration {
+  schemaVersion: number;
   providers: PlatformAccount[];
   profiles: ApiProfile[];
-  activeProfileId: string;
-  activeProfileIds?: Record<string, string>;
-  defaultResolution: string;
-  policy?: GenerationPolicy;
+  defaultTtsRouteId: string;
+  defaultRenderRouteId: string;
 }
 
-export interface GenerationProviderBinding {
-  profileId: string;
-  submitUrl: string;
-}
-
-export interface GenerationRecord {
-  taskId: string;
-  document: string;
-  shotId: string;
-  status: string;
-  prompt: string;
-  duration: number;
-  resolution: string;
-  seed: number | null;
-  imageRefs: string[];
-  audioRefs: string[];
-  remoteUrl: string | null;
-  localFile: string | null;
-  error: string | null;
-  createdAt: string;
-  updatedAt: string;
-  provider: GenerationProviderBinding | null;
-  tier?: GenerationTier | string | null;
-  platform?: string | null;
-  model?: string | null;
-}
-
-export interface ManualSubmitPayload {
-  episode: string;
-  shotId: string;
-  routeId: string;
-  tier?: GenerationTier;
-  resolution: string;
-  duration: number;
-  prompt: string;
-  seed: number | null;
-  taskMode?: WanTaskMode;
-  imageRefs: string[];
-  audioRefs: string[];
-}
-
-export interface SubmitVideoResult {
-  record: GenerationRecord;
-  routeId: string;
-  routeName: string;
-  platform: string;
+export interface CatalogRoute {
+  id: string;
+  name: string;
+  modality: RouteModality;
+  platform: ApiPlatformType;
+  platformLabel: string;
+  providerId: string;
+  providerName: string;
   model: string;
-  tier: string;
+  adapterStatus: "ready" | "missing_endpoint" | "pending_adapter" | string;
+  executable: boolean;
+  hasAuthorization: boolean;
+  isDefault: boolean;
+  notes: string;
+  tags: string[];
 }
 
-export interface ApprovalState {
-  approved: boolean;
-  updatedAt?: string | null;
-  note: string;
+export interface ModelCatalog {
+  providers: PlatformAccount[];
+  routes: CatalogRoute[];
+  defaultTtsRouteId: string;
+  defaultRenderRouteId: string;
+  blender: BlenderConfig;
 }
 
-export interface EpisodeApprovals {
-  script: ApprovalState;
-  upscale: ApprovalState;
+export interface AssetVoiceConfig {
+  refPath?: string;
+  routeId?: string;
+  voiceId?: string;
+  speed?: number;
+  pitch?: number;
+}
+
+export interface AssetRigConfig {
+  armature?: string;
+  mouthControl?: string;
+  mouthTarget?: string;
+  eyeBlinkTarget?: string;
+  collections?: string[];
+}
+
+export interface AssetEntry {
+  id: string;
+  type: AssetType;
+  name: string;
+  file: string;
+  format?: string;
+  thumbnail?: string | null;
+  voice?: AssetVoiceConfig | null;
+  rig?: AssetRigConfig | null;
+  cameras?: string[];
+  actionName?: string;
+  frameCount?: number | null;
+  defaultScale?: [number, number, number];
+  dependencies?: string[];
+  tags?: string[];
+  notes?: string;
+}
+
+export interface AssetCatalog {
+  schemaVersion: number;
+  assets: AssetEntry[];
+}
+
+export interface SharedAssetFile {
+  name: string;
+  category: string;
+  relativePath: string;
+  kind: AssetKind;
+  extension: string;
+  size: number;
+  modifiedAt: string;
+}
+
+export interface EpisodeDefaults {
+  fps: number;
+  aspectRatio: string;
+  previewWidth: number;
+  previewHeight: number;
+  finalWidth: number;
+  finalHeight: number;
+  leadInSec: number;
+  tailOutSec: number;
 }
 
 export interface FinalExport {
@@ -188,35 +240,87 @@ export interface FinalExport {
   note: string;
 }
 
+export interface CastMember {
+  assetId: string;
+  slot: string;
+  position: [number, number, number];
+  rotationDeg: [number, number, number];
+  scale: [number, number, number];
+  attachTo?: string | null;
+  motionAssetId?: string | null;
+  expression?: string;
+  visible: boolean;
+}
+
+export interface CameraMove {
+  type: "static" | "dolly" | "pan" | "orbit";
+  endPosition?: [number, number, number] | null;
+  endTarget?: [number, number, number] | null;
+}
+
+export interface CameraSpec {
+  presetName?: string;
+  position: [number, number, number];
+  target: [number, number, number];
+  lensMm: number;
+  moveSpec?: CameraMove | null;
+}
+
+export interface DialogueLine {
+  lineId: string;
+  characterId: string;
+  speaker: string;
+  text: string;
+  voiceOverride?: string | null;
+  speed: number;
+  emotion?: string;
+  pauseAfterSec: number;
+  startOffsetSec: number;
+  audioFile?: string | null;
+  audioHash?: string | null;
+  durationSec?: number | null;
+  lipSyncFile?: string | null;
+  ttsStatus: string;
+}
+
+export interface ShotTiming {
+  fps: number;
+  durationMode: "auto_tts" | "manual";
+  manualDurationSec?: number | null;
+  durationSec: number;
+  frameStart: number;
+  frameEnd: number;
+}
+
+export interface ShotRenderState {
+  assembledBlend?: string | null;
+  selectedPreview?: string | null;
+  selectedFinal?: string | null;
+  selectedVideo?: string | null;
+  lastElapsedMs?: number | null;
+}
+
 export interface ShotManifest {
   id: string;
   title: string;
   status: string;
   summary: string;
-  prompt: string;
-  duration: number;
-  aspectRatio: string;
-  preferredRoute: string;
-  taskMode: string;
-  firstFrame?: string | null;
-  firstFramePrompt?: string;
-  firstFrameImageRefs?: string[];
-  imageRefs: string[];
-  audioRefs: string[];
-  selectedDraft?: string | null;
-  selectedFinal?: string | null;
-  selectedVideo?: string | null;
+  sceneAssetId: string;
+  cast: CastMember[];
+  camera: CameraSpec;
+  customScript?: string | null;
+  lines: DialogueLine[];
+  timing: ShotTiming;
+  render: ShotRenderState;
   reviewStatus: string;
   reviewNote: string;
-  contactSheet?: string | null;
 }
 
 export type ShotPatch = Partial<Omit<ShotManifest, "id">> & {
-  firstFrame?: string;
-  selectedDraft?: string;
+  selectedPreview?: string;
   selectedFinal?: string;
   selectedVideo?: string;
-  contactSheet?: string;
+  assembledBlend?: string;
 };
 
 export interface EpisodeManifest {
@@ -224,8 +328,7 @@ export interface EpisodeManifest {
   episodeId: string;
   title: string;
   status: string;
-  approvals: EpisodeApprovals;
-  policy?: GenerationPolicyOverride | null;
+  defaults: EpisodeDefaults;
   finals: FinalExport[];
   shots: ShotManifest[];
   updatedAt: string;
@@ -237,8 +340,9 @@ export interface EpisodeSummary {
   title: string;
   status: string;
   documentPath: string;
-  approvals: EpisodeApprovals;
   shotCount: number;
+  ttsReadyCount: number;
+  lineCount: number;
   approvedShotCount: number;
   selectedVideoCount: number;
   finalCount: number;
@@ -249,16 +353,9 @@ export interface FolderFile {
   name: string;
   relativePath: string;
   folder: string;
-  kind: "image" | "audio" | "video" | "text" | "other";
+  kind: AssetKind;
   size: number;
   modifiedAt: string;
-}
-
-export interface ShotAttemptCounts {
-  draft: number;
-  finalTier: number;
-  manual: number;
-  total: number;
 }
 
 export interface EpisodeDetail {
@@ -269,17 +366,92 @@ export interface EpisodeDetail {
   scriptHash: string;
   hasNotes: boolean;
   files: Record<string, FolderFile[]>;
-  totalJobs: number;
-  shotAttempts: Record<string, ShotAttemptCounts>;
+  totalRenderJobs: number;
+  totalTtsJobs: number;
+  shotRenderCounts: Record<string, number>;
 }
 
-export interface SharedAssetFile {
-  name: string;
-  category: string;
-  relativePath: string;
-  kind: "image" | "audio" | "video" | "text" | "other";
-  size: number;
-  modifiedAt: string;
+export interface RenderJobRecord {
+  taskId: string;
+  document: string;
+  shotId: string;
+  tier: string;
+  backend: string;
+  engine: string;
+  resolution: string;
+  fps: number;
+  samples: number;
+  frameStart: number;
+  frameEnd: number;
+  sceneFile: string;
+  scriptFile?: string | null;
+  jobSpecJson: string;
+  status: string;
+  progressFrame: number;
+  progressTotal: number;
+  elapsedMs?: number | null;
+  blenderVersion?: string | null;
+  remoteUrl?: string | null;
+  localFile?: string | null;
+  logFile?: string | null;
+  error?: string | null;
+  providerId?: string | null;
+  profileId?: string | null;
+  submitUrl?: string | null;
+  createdAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt: string;
+}
+
+export interface TtsJobRecord {
+  taskId: string;
+  document: string;
+  shotId: string;
+  lineId: string;
+  characterId: string;
+  speaker: string;
+  text: string;
+  textHash: string;
+  providerId?: string | null;
+  profileId?: string | null;
+  platform?: string | null;
+  model?: string | null;
+  voiceRef: string;
+  submitUrl?: string | null;
+  status: string;
+  remoteUrl?: string | null;
+  localFile?: string | null;
+  durationSec?: number | null;
+  lipSyncFile?: string | null;
+  elapsedMs?: number | null;
+  error?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmitRenderRequest {
+  episode: string;
+  shotId: string;
+  backend: RenderBackend;
+  tier?: "preview" | "final" | "assemble" | "bundle";
+  engine?: RenderEngine;
+  width?: number;
+  height?: number;
+  samples?: number;
+  outputMode?: "mp4" | "png_sequence";
+  route?: string;
+}
+
+export interface ExportedBundle {
+  bundleDirRel: string;
+  archiveRel?: string | null;
+  absolutePath: string;
+}
+
+export interface SubmitRenderResult {
+  record: RenderJobRecord;
+  bundle?: ExportedBundle | null;
 }
 
 export interface MergeEpisodeResult {
@@ -288,36 +460,4 @@ export interface MergeEpisodeResult {
   file: string;
   clipCount: number;
   manifest: EpisodeManifest;
-}
-
-export interface CatalogRoute {
-  id: string;
-  name: string;
-  modality: RouteModality;
-  executable: boolean;
-  platform: ApiPlatformType;
-  platformLabel: string;
-  providerId: string;
-  providerName: string;
-  model: string;
-  modelFamilies: string[];
-  resolutions: string[];
-  hasAuthorization: boolean;
-  role: string;
-  notes: string;
-  tags: string[];
-  capabilities: {
-    durationHint: string;
-    supportsFirstFrame: boolean;
-    supportsMultiImage: boolean;
-    supportsAudio: boolean;
-    supportsSeed: boolean;
-  };
-}
-
-export interface ModelCatalog {
-  providers: PlatformAccount[];
-  routes: CatalogRoute[];
-  policy: GenerationPolicy;
-  availableGuides: string[];
 }

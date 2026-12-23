@@ -378,34 +378,70 @@ pub fn concat_episode_videos(
     Ok(output_filename.to_owned())
 }
 
-/// Extract evenly-spaced frames into a single tiled PNG contact sheet inside `<episode_dir>/验收/`.
-pub fn extract_contact_sheet(
+/// Decode any FFmpeg-supported audio file to mono signed 16-bit PCM samples for lip-sync RMS analysis.
+pub fn decode_audio_pcm_s16le(path: &Path, sample_rate: u32) -> Result<Vec<i16>> {
+    if !path.is_file() {
+        return Err(AppError::new("media", "音频文件不存在"));
+    }
+    let rate_str = sample_rate.max(8000).to_string();
+    let mut command = Command::new(ffmpeg_binary()?);
+    command.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        path_arg(path)?,
+        "-ac",
+        "1",
+        "-ar",
+        &rate_str,
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
+        .output()
+        .map_err(|e| AppError::new("ffmpeg", format!("无法启动 FFmpeg：{e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::new(
+            "ffmpeg",
+            format!("音频解码失败：{}", stderr.trim()),
+        ));
+    }
+    let bytes = output.stdout;
+    let mut samples = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    Ok(samples)
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioTrackMix {
+    pub path: PathBuf,
+    pub start_offset_sec: f64,
+}
+
+/// Mux one or more time-aligned TTS dialogue tracks onto a shot video inside `<episode_dir>/`.
+pub fn mux_shot_audio(
     root: &Path,
     document: &str,
-    reference: &str,
-    cols: u32,
-    rows: u32,
-    output_rel: Option<&str>,
+    video_ref: &str,
+    tracks: &[AudioTrackMix],
+    output_rel: &str,
 ) -> Result<String> {
-    let cols = cols.clamp(1, 6);
-    let rows = rows.clamp(1, 6);
-    let total = cols * rows;
-    let source = resolve_project_video(root, document, reference)?;
-    let duration = probe_duration(&source)?.max(0.1);
+    let source = resolve_project_video(root, document, video_ref)?;
     let doc = storage::document_path(root, document, true)?;
     let doc_parent = doc
         .parent()
         .ok_or_else(|| AppError::new("path", "文档缺少父目录"))?;
-    let stem = source
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .unwrap_or("clip");
-    let default_rel = format!("验收/{stem}_grid.png");
-    let rel_str = output_rel
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&default_rel);
-    let rel = Path::new(rel_str);
+    let rel = Path::new(output_rel);
     if rel.as_os_str().is_empty() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(AppError::new("path", "输出路径必须是分集目录内的相对路径"));
     }
@@ -419,31 +455,144 @@ pub fn extract_contact_sheet(
             return Err(AppError::new("path", "输出路径超出项目目录"));
         }
     }
-    let fps_value = (total as f64 / duration).max(0.05);
-    let filter = format!("fps={fps_value:.4},scale=480:-2,tile={cols}x{rows}");
-    let temp = tempfile::tempdir_in(destination.parent().unwrap_or(doc_parent))?;
-    let output = temp.path().join("grid.png");
-    run(
-        &ffmpeg_binary()?,
-        &[
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            path_arg(&source)?,
-            "-frames:v",
-            "1",
-            "-vf",
-            &filter,
-            path_arg(&output)?,
-        ],
-    )?;
-    if !output.is_file() {
-        return Err(AppError::new("ffmpeg", "未能生成关键帧联系表"));
+    let valid_tracks: Vec<&AudioTrackMix> = tracks.iter().filter(|t| t.path.is_file()).collect();
+    if valid_tracks.is_empty() {
+        storage::replace_file_from(&destination, &source)?;
+        return Ok(output_rel.replace('\\', "/"));
     }
-    storage::replace_file_from(&destination, &output)?;
-    Ok(rel_str.replace('\\', "/"))
+
+    let duration = probe_duration(&source)?.max(0.1);
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-i".into(),
+        path_arg(&source)?.to_string(),
+    ];
+    for track in &valid_tracks {
+        args.push("-i".into());
+        args.push(path_arg(&track.path)?.to_string());
+    }
+    let mut filter_parts = Vec::with_capacity(valid_tracks.len() + 1);
+    let mut mix_inputs = String::new();
+    for (i, track) in valid_tracks.iter().enumerate() {
+        let input_idx = i + 1;
+        let delay_ms = (track.start_offset_sec.max(0.0) * 1000.0).round() as u64;
+        filter_parts.push(format!(
+            "[{input_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay_ms}|{delay_ms}[a{i}]"
+        ));
+        mix_inputs.push_str(&format!("[a{i}]"));
+    }
+    if valid_tracks.len() == 1 {
+        filter_parts.push(format!(
+            "[a0]apad=whole_dur={}[aout]",
+            format_seconds(duration)
+        ));
+    } else {
+        filter_parts.push(format!(
+            "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur={}[aout]",
+            valid_tracks.len(),
+            format_seconds(duration)
+        ));
+    }
+    let temp = destination.with_file_name(format!(
+        ".~dc-mux-{}.mp4",
+        Local::now().format("%Y%m%d-%H%M%S-%3f")
+    ));
+    args.extend([
+        "-filter_complex".into(),
+        filter_parts.join(";"),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "[aout]".into(),
+        "-c:v".into(),
+        "copy".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-ar".into(),
+        "48000".into(),
+        "-ac".into(),
+        "2".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-shortest".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        path_arg(&temp)?.to_string(),
+    ]);
+    if let Err(err) = run_strings(&ffmpeg_binary()?, &args) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    if !temp.is_file() {
+        return Err(AppError::new("ffmpeg", "混音未写出文件"));
+    }
+    storage::replace_file_from(&destination, &temp)?;
+    let _ = fs::remove_file(&temp);
+    Ok(output_rel.replace('\\', "/"))
+}
+
+/// Encode a numbered PNG frame sequence (e.g. `frame_%04d.png`) into an H.264 MP4 clip.
+pub fn encode_image_sequence(
+    frames_dir: &Path,
+    pattern: &str,
+    fps: u32,
+    start_number: u32,
+    output_path: &Path,
+) -> Result<()> {
+    if !frames_dir.is_dir() {
+        return Err(AppError::new("ffmpeg", "帧序列目录不存在"));
+    }
+    let input_pattern = frames_dir.join(pattern);
+    let fps_str = fps.max(1).to_string();
+    let start_str = start_number.to_string();
+    let temp = output_path.with_file_name(format!(
+        ".~dc-seq-{}.mp4",
+        Local::now().format("%Y%m%d-%H%M%S-%3f")
+    ));
+    let args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-framerate".into(),
+        fps_str,
+        "-start_number".into(),
+        start_str,
+        "-i".into(),
+        path_arg(&input_pattern)?.to_string(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "medium".into(),
+        "-crf".into(),
+        "18".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        path_arg(&temp)?.to_string(),
+    ];
+    if let Err(err) = run_strings(&ffmpeg_binary()?, &args) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    if !temp.is_file() {
+        return Err(AppError::new("ffmpeg", "帧序列封装 MP4 失败"));
+    }
+    storage::replace_file_from(output_path, &temp)?;
+    let _ = fs::remove_file(&temp);
+    Ok(())
 }
 
 #[derive(Clone, Debug)]

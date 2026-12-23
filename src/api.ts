@@ -1,25 +1,28 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  ApiConfiguration,
+  AssetCatalog,
+  AssetEntry,
+  BlenderConfig,
+  BlenderInfo,
   Candidate,
   DocumentEntry,
   EpisodeDetail,
   EpisodeManifest,
   EpisodeSummary,
-  GenerationPolicyOverride,
-  GenerationRecord,
-  GenerationSettings,
-  ManualSubmitPayload,
   Media,
   MergeEpisodeResult,
   ModelCatalog,
   Project,
-  ProjectMeta,
   PublicPreferences,
+  RenderJobRecord,
   SharedAssetFile,
   ShotPatch,
   Snapshot,
-  SubmitVideoResult,
+  SubmitRenderRequest,
+  SubmitRenderResult,
+  TtsJobRecord,
 } from "./types";
 import { ui } from "./i18n";
 
@@ -49,10 +52,12 @@ export const api = {
     invoke<string>("project_fingerprint", { handle }),
   sharedAssets: (handle: string) =>
     invoke<SharedAssetFile[]>("list_shared_assets", { handle }),
-  updateProjectPolicy: (
-    handle: string,
-    policy: GenerationPolicyOverride | null,
-  ) => invoke<ProjectMeta>("update_project_policy", { handle, policy }),
+  readAssetsCatalog: (handle: string) =>
+    invoke<AssetCatalog>("read_assets_catalog", { handle }),
+  upsertAsset: (handle: string, entry: AssetEntry) =>
+    invoke<AssetCatalog>("upsert_asset", { handle, entry }),
+  deleteAsset: (handle: string, assetId: string) =>
+    invoke<AssetCatalog>("delete_asset", { handle, assetId }),
   read: (handle: string, path: string) =>
     invoke<Snapshot>("read_document", { handle, path }),
   save: (handle: string, path: string, text: string, expectedHash: string) =>
@@ -66,79 +71,28 @@ export const api = {
     invoke<EpisodeDetail>("load_episode", { handle, episode }),
   saveManifest: (handle: string, episode: string, manifest: EpisodeManifest) =>
     invoke<EpisodeManifest>("save_manifest", { handle, episode, manifest }),
-  setEpisodeApproval: (
-    handle: string,
-    episode: string,
-    gate: "script" | "upscale",
-    approved: boolean,
-    note?: string,
-  ) =>
-    invoke<EpisodeManifest>("set_episode_approval", {
-      handle,
-      episode,
-      gate,
-      approved,
-      note: note ?? "",
-    }),
   upsertShot: (
     handle: string,
     episode: string,
     shotId: string,
     patch: ShotPatch,
-  ) => invoke<EpisodeManifest>("upsert_shot", { handle, episode, shotId, patch }),
+  ) =>
+    invoke<EpisodeManifest>("upsert_shot", { handle, episode, shotId, patch }),
   deleteShot: (handle: string, episode: string, shotId: string) =>
     invoke<EpisodeManifest>("delete_shot", { handle, episode, shotId }),
-  mergeEpisode: (
-    handle: string,
-    episode: string,
-    videos?: string[],
-    note?: string,
-  ) =>
-    invoke<MergeEpisodeResult>("merge_episode_v2", {
-      handle,
-      episode,
-      videos: videos ?? null,
-      note: note ?? "",
-    }),
-  extractContactSheet: (
-    handle: string,
-    episode: string,
-    video: string,
-    cols = 3,
-    rows = 2,
-  ) =>
-    invoke<string>("extract_contact_sheet", {
-      handle,
-      episode,
-      video,
-      cols,
-      rows,
-    }),
 
   media: (handle: string, document: string, reference: string) =>
     invoke<Media>("resolve_media", { handle, document, reference }),
   openMedia: (handle: string, document: string, reference: string) =>
     invoke<void>("open_media", { handle, document, reference }),
-  importGenerationMedia: (
-    handle: string,
-    document: string,
-    source: string,
-    shotId: string,
-    slot: string,
-  ) =>
-    invoke<string>("import_generation_media", {
-      handle,
-      document,
-      source,
-      shotId,
-      slot,
-    }),
   replaceSharedAsset: (handle: string, source: string, relativePath: string) =>
     invoke<string>("replace_shared_asset", { handle, source, relativePath }),
   copySharedAsset: (handle: string, relativePath: string) =>
     invoke<void>("copy_shared_asset", { handle, relativePath }),
   revealSharedAsset: (handle: string, relativePath: string) =>
     invoke<void>("reveal_shared_asset", { handle, relativePath }),
+  openInBlender: (handle: string, document: string, reference: string) =>
+    invoke<void>("open_in_blender", { handle, document, reference }),
   replaceProjectMedia: (
     handle: string,
     document: string,
@@ -153,18 +107,9 @@ export const api = {
     }),
   copyProjectMedia: (handle: string, document: string, reference: string) =>
     invoke<void>("copy_project_media", { handle, document, reference }),
-  copyProjectMediaBatch: (
-    handle: string,
-    document: string,
-    references: string[],
-  ) =>
-    invoke<number>("copy_project_media_batch", {
-      handle,
-      document,
-      references,
-    }),
   revealProjectMedia: (handle: string, document: string, reference: string) =>
     invoke<void>("reveal_project_media", { handle, document, reference }),
+
   trimMedia: (
     handle: string,
     document: string,
@@ -172,13 +117,7 @@ export const api = {
     start: number,
     end: number,
   ) =>
-    invoke<Media>("trim_media", {
-      handle,
-      document,
-      reference,
-      start,
-      end,
-    }),
+    invoke<Media>("trim_media", { handle, document, reference, start, end }),
   exportVideoFrame: (
     handle: string,
     document: string,
@@ -218,51 +157,133 @@ export const api = {
   openDirectory: (path: string) => invoke<void>("open_directory", { path }),
   openInTerminal: (path: string) => invoke<void>("open_in_terminal", { path }),
 
-  generationSettings: () =>
-    invoke<GenerationSettings>("get_generation_settings"),
-  modelCatalog: (handle?: string) =>
-    invoke<ModelCatalog>("get_model_catalog", { handle: handle ?? null }),
-  generationAuthorization: (providerId: string) =>
-    invoke<string>("get_generation_authorization", { providerId }),
+  detectBlender: (overridePath?: string) =>
+    invoke<BlenderInfo>("detect_blender", {
+      overridePath: overridePath ?? null,
+    }),
+  apiSettings: () => invoke<ApiConfiguration>("get_api_settings"),
+  modelCatalog: () => invoke<ModelCatalog>("get_model_catalog"),
+  providerAuthorization: (providerId: string) =>
+    invoke<string>("get_provider_authorization", { providerId }),
+  saveStudioSettings: (
+    configuration: ApiConfiguration,
+    authorizations: Record<string, string>,
+    blenderConfig: BlenderConfig,
+  ) =>
+    invoke<ModelCatalog>("save_studio_settings", {
+      configuration,
+      authorizations,
+      blenderConfig,
+    }),
   checkProviderBalance: (providerId: string) =>
     invoke<{ balance: string; platform: string }>("check_provider_balance", {
       providerId,
     }),
-  setGenerationSettings: (
-    configuration: GenerationSettings,
-    authorizations: Record<string, string>,
+
+  synthesizeShotTts: (
+    handle: string,
+    episode: string,
+    shotId: string,
+    lineId?: string,
+    routeId?: string,
+    force = false,
   ) =>
-    invoke<GenerationSettings>("set_generation_settings", {
-      configuration,
-      authorizations,
+    invoke<TtsJobRecord[]>("synthesize_shot_tts", {
+      handle,
+      episode,
+      shotId,
+      lineId: lineId ?? null,
+      routeId: routeId ?? null,
+      force,
+    }),
+  synthesizeEpisodeTts: (
+    handle: string,
+    episode: string,
+    routeId?: string,
+    force = false,
+  ) =>
+    invoke<TtsJobRecord[]>("synthesize_episode_tts", {
+      handle,
+      episode,
+      routeId: routeId ?? null,
+      force,
+    }),
+  importLineAudio: (
+    handle: string,
+    episode: string,
+    shotId: string,
+    lineId: string,
+    source: string,
+  ) =>
+    invoke<TtsJobRecord>("import_line_audio", {
+      handle,
+      episode,
+      shotId,
+      lineId,
+      source,
     }),
 
-  submitGeneration: (handle: string, payload: ManualSubmitPayload) =>
-    invoke<SubmitVideoResult>("submit_generation", { handle, payload }),
-  pollGeneration: (handle: string, taskId: string) =>
-    invoke<GenerationRecord>("poll_generation", { handle, taskId }),
-  pollAllActive: (handle: string, episode?: string) =>
-    invoke<GenerationRecord[]>("poll_all_active", {
+  submitRender: (handle: string, request: SubmitRenderRequest) =>
+    invoke<SubmitRenderResult>("submit_render", { handle, request }),
+  cancelRender: (episode: string, shotId: string) =>
+    invoke<void>("cancel_render", { episode, shotId }),
+  pollRender: (handle: string, taskId: string) =>
+    invoke<RenderJobRecord>("poll_render", { handle, taskId }),
+  importRenderedVideo: (
+    handle: string,
+    episode: string,
+    shotId: string,
+    source: string,
+    tier: "preview" | "final" = "final",
+  ) =>
+    invoke<RenderJobRecord>("import_rendered_video", {
       handle,
-      episode: episode ?? null,
-    }),
-  generationHistory: (handle: string, document: string, shotId: string) =>
-    invoke<GenerationRecord[]>("generation_history", {
-      handle,
-      document,
+      episode,
       shotId,
+      source,
+      tier,
     }),
-  listEpisodeGenerations: (handle: string, episode: string) =>
-    invoke<GenerationRecord[]>("list_episode_generations", { handle, episode }),
-  listAllGenerations: (handle: string, limit = 200) =>
-    invoke<GenerationRecord[]>("list_all_generations", { handle, limit }),
-  deleteGeneration: (
+  muxShotDialogue: (
+    handle: string,
+    episode: string,
+    shotId: string,
+    videoRef?: string,
+  ) =>
+    invoke<string>("mux_shot_dialogue", {
+      handle,
+      episode,
+      shotId,
+      videoRef: videoRef ?? null,
+    }),
+  mergeEpisode: (
+    handle: string,
+    episode: string,
+    videos?: string[],
+    note?: string,
+    autoMux = true,
+  ) =>
+    invoke<MergeEpisodeResult>("merge_episode", {
+      handle,
+      episode,
+      videos: videos ?? null,
+      note: note ?? "",
+      autoMux,
+    }),
+
+  listEpisodeRenderJobs: (handle: string, episode: string) =>
+    invoke<RenderJobRecord[]>("list_episode_render_jobs", { handle, episode }),
+  listAllRenderJobs: (handle: string, limit = 200) =>
+    invoke<RenderJobRecord[]>("list_all_render_jobs", { handle, limit }),
+  deleteRenderJob: (
     handle: string,
     document: string,
     shotId: string,
     taskId: string,
-  ) =>
-    invoke<void>("delete_generation", { handle, document, shotId, taskId }),
+  ) => invoke<void>("delete_render_job", { handle, document, shotId, taskId }),
+  listAllTtsJobs: (handle: string, limit = 200) =>
+    invoke<TtsJobRecord[]>("list_all_tts_jobs", { handle, limit }),
+  deleteTtsJob: (handle: string, taskId: string) =>
+    invoke<void>("delete_tts_job", { handle, taskId }),
 };
 
 export async function chooseDirectory(): Promise<string | null> {
@@ -275,19 +296,35 @@ export async function chooseDirectory(): Promise<string | null> {
   return typeof path === "string" ? path : null;
 }
 
-export async function chooseMedia(
-  kind: "image" | "audio",
-): Promise<string | null> {
+export async function chooseExecutable(title = "选择 blender.exe"): Promise<string | null> {
   if (!desktop) return null;
   const path = await open({
     directory: false,
     multiple: false,
-    title: kind === "image" ? "选择参考图片" : "选择参考音频",
-    filters: [
-      kind === "image"
-        ? { name: "图片", extensions: ["jpg", "jpeg", "png", "webp"] }
-        : { name: "音频", extensions: ["mp3", "wav", "flac", "mp4"] },
-    ],
+    title,
+    filters: [{ name: "可执行文件", extensions: ["exe"] }],
+  });
+  return typeof path === "string" ? path : null;
+}
+
+export async function chooseAudioFile(title = "选择音频文件"): Promise<string | null> {
+  if (!desktop) return null;
+  const path = await open({
+    directory: false,
+    multiple: false,
+    title,
+    filters: [{ name: "音频", extensions: ["wav", "mp3", "flac", "ogg", "m4a"] }],
+  });
+  return typeof path === "string" ? path : null;
+}
+
+export async function chooseVideoFile(title = "选择渲染结果 MP4"): Promise<string | null> {
+  if (!desktop) return null;
+  const path = await open({
+    directory: false,
+    multiple: false,
+    title,
+    filters: [{ name: "视频", extensions: ["mp4", "mov", "webm"] }],
   });
   return typeof path === "string" ? path : null;
 }
