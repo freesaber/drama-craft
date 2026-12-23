@@ -64,7 +64,7 @@ export default function SharedAssetsView({
   const [category, setCategory] = useState<string>("角色");
   const [entries, setEntries] = useState<AssetEntry[]>([]);
   const [localRevision, setLocalRevision] = useState(0);
-  const [cardTabs, setCardTabs] = useState<Record<string, "turnaround" | "model">>({});
+  const [cardTabs, setCardTabs] = useState<Record<string, "turnaround" | "views" | "model">>({});
   const [availability, setAvailability] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState("");
   const [actionError, setActionError] = useState("");
@@ -106,7 +106,7 @@ export default function SharedAssetsView({
     [items, category],
   );
 
-  function activeTabFor(item: SharedAssetCardItem): "turnaround" | "model" {
+  function activeTabFor(item: SharedAssetCardItem): "turnaround" | "views" | "model" {
     const saved = cardTabs[item.key];
     if (saved) return saved;
     // Default to 3视图 when present (or character without model yet), otherwise 3D模型.
@@ -215,7 +215,50 @@ export default function SharedAssetsView({
     }
   }
 
-  function renderDualTabActions(item: SharedAssetCardItem, tab: "turnaround" | "model") {
+  function renderDualTabActions(item: SharedAssetCardItem, tab: "turnaround" | "views" | "model") {
+    if (tab === "views") {
+      const sv = item.singleViews;
+      const firstRel =
+        sv?.front?.relativePath || sv?.side?.relativePath || sv?.back?.relativePath || item.turnaroundRef;
+      return (
+        <div className="shared-asset-actions">
+          <button
+            type="button"
+            disabled={!sv?.front}
+            onClick={() =>
+              sv?.front && void handleCopy(sv.front.relativePath, `${item.key}:front`)
+            }
+          >
+            {copiedKey === `${item.key}:front` ? "已复制" : "正面"}
+          </button>
+          <button
+            type="button"
+            disabled={!sv?.side}
+            onClick={() =>
+              sv?.side && void handleCopy(sv.side.relativePath, `${item.key}:side`)
+            }
+          >
+            {copiedKey === `${item.key}:side` ? "已复制" : "侧面"}
+          </button>
+          <button
+            type="button"
+            disabled={!sv?.back}
+            onClick={() =>
+              sv?.back && void handleCopy(sv.back.relativePath, `${item.key}:back`)
+            }
+          >
+            {copiedKey === `${item.key}:back` ? "已复制" : "背面"}
+          </button>
+          <button
+            type="button"
+            disabled={!firstRel}
+            onClick={() => firstRel && void handleReveal(firstRel)}
+          >
+            打开
+          </button>
+        </div>
+      );
+    }
     const relPath = tab === "turnaround" ? item.turnaroundRef : item.modelRef;
     const exists = Boolean(relPath) && availability[relPath!] !== false;
     const copyKey = `${item.key}:${tab}`;
@@ -336,6 +379,17 @@ export default function SharedAssetsView({
                     >
                       {item.isCharacter ? "3视图" : "参考图"}
                     </button>
+                    {(item.isCharacter || Boolean(item.singleViews)) && (
+                      <button
+                        type="button"
+                        aria-pressed={tab === "views"}
+                        onClick={() =>
+                          setCardTabs((prev) => ({ ...prev, [item.key]: "views" }))
+                        }
+                      >
+                        单图
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-pressed={tab === "model"}
@@ -348,13 +402,17 @@ export default function SharedAssetsView({
                   </div>
 
                   <div className="asset-path" title={activeRel || ""}>
-                    {activeRel
-                      ? `${activeRel}${activeFile ? ` · ${formatBytes(activeFile.size)}` : ""}`
-                      : tab === "turnaround"
-                        ? item.isCharacter
-                          ? "尚未上传 3视图"
-                          : "尚未上传参考图"
-                        : "尚未上传 3D 模型"}
+                    {tab === "views"
+                      ? item.singleViews
+                        ? `${item.stem}_正面 / 侧面 / 背面（点击按钮直接复制）`
+                        : "尚未裁切单图（_正面 / _侧面 / _背面）"
+                      : activeRel
+                        ? `${activeRel}${activeFile ? ` · ${formatBytes(activeFile.size)}` : ""}`
+                        : tab === "turnaround"
+                          ? item.isCharacter
+                            ? "尚未上传 3视图"
+                            : "尚未上传参考图"
+                          : "尚未上传 3D 模型"}
                   </div>
 
                   <div className="shared-character-media shared-media-frame">
@@ -382,6 +440,53 @@ export default function SharedAssetsView({
                             {item.isCharacter ? "暂无 3视图" : "暂无参考图"}
                           </strong>
                           <span className="muted">点击下方「上传」添加</span>
+                        </div>
+                      )
+                    ) : tab === "views" ? (
+                      item.singleViews ? (
+                        <div className="shared-single-views-grid">
+                          {(
+                            [
+                              ["front", "正面", item.singleViews.front],
+                              ["side", "侧面", item.singleViews.side],
+                              ["back", "背面", item.singleViews.back],
+                            ] as const
+                          ).map(([role, label, file]) => (
+                            <button
+                              key={role}
+                              type="button"
+                              className="shared-single-view-cell"
+                              disabled={!file}
+                              title={file ? `点击复制 ${file.name}` : `缺少${label}单图`}
+                              onClick={() =>
+                                file && void handleCopy(file.relativePath, `${item.key}:${role}`)
+                              }
+                            >
+                              {file ? (
+                                <Asset
+                                  project={project}
+                                  document=""
+                                  reference={file.relativePath}
+                                  refreshKey={effectiveRefreshKey}
+                                  hero
+                                  compact
+                                  hideAvailableState
+                                />
+                              ) : (
+                                <span className="muted">—</span>
+                              )}
+                              <span className="shared-single-view-tag">
+                                {copiedKey === `${item.key}:${role}` ? "已复制" : label}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="media-placeholder">
+                          <strong>暂无裁切单图</strong>
+                          <span className="muted">
+                            放入 {item.stem}_正面 / _侧面 / _背面 即可自动归组
+                          </span>
                         </div>
                       )
                     ) : modelPreviewRef ? (

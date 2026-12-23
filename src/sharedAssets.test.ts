@@ -73,6 +73,21 @@ describe("groupSharedAssets", () => {
     expect(items.find((i) => i.category === "道具")?.hasDualTabs).toBe(true);
   });
 
+  it("groups _正面 / _侧面 / _背面 cropped single views into the parent character card", () => {
+    const files: SharedAssetFile[] = [
+      file("公共素材/角色/林汐.jpg", "角色", "image", "jpg"),
+      file("公共素材/角色/林汐_正面.jpg", "角色", "image", "jpg"),
+      file("公共素材/角色/林汐_侧面.jpg", "角色", "image", "jpg"),
+      file("公共素材/角色/林汐_背面.jpg", "角色", "image", "jpg"),
+    ];
+    const items = groupSharedAssets(files, []);
+    expect(items).toHaveLength(1);
+    expect(items[0].turnaroundRef).toBe("公共素材/角色/林汐.jpg");
+    expect(items[0].singleViews?.front?.relativePath).toBe("公共素材/角色/林汐_正面.jpg");
+    expect(items[0].singleViews?.side?.relativePath).toBe("公共素材/角色/林汐_侧面.jpg");
+    expect(items[0].singleViews?.back?.relativePath).toBe("公共素材/角色/林汐_背面.jpg");
+  });
+
   it("auto-pairs unindexed turnaround image, glb model, thumbnail, and voice by stem", () => {
     const files: SharedAssetFile[] = [
       file("公共素材/音色/阿圆.mp3", "音色", "audio", "mp3"),
