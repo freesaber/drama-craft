@@ -18,7 +18,7 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 3;
 pub const EPISODE_SCRIPT_FILE: &str = "剧本.md";
 pub const EPISODE_MANIFEST_FILE: &str = "manifest.json";
 pub const EPISODE_NOTES_FILE: &str = "制作说明.md";
-pub const EPISODE_SUBDIRS: [&str; 5] = ["配音", "音轨", "字幕", "脚本", "制作"];
+pub const EPISODE_SUBDIRS: [&str; 6] = ["舞台", "配音", "音轨", "字幕", "脚本", "制作"];
 
 fn default_schema_version() -> u32 {
     MANIFEST_SCHEMA_VERSION
@@ -359,6 +359,25 @@ pub struct ShotPatch {
     pub review_note: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeStageSpec {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scene_summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry_html: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub featured_asset_ids: Vec<String>,
+}
+
+impl EpisodeStageSpec {
+    pub fn is_empty(&self) -> bool {
+        self.scene_summary.trim().is_empty()
+            && self.entry_html.trim().is_empty()
+            && self.featured_asset_ids.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EpisodeManifest {
@@ -371,6 +390,8 @@ pub struct EpisodeManifest {
     pub status: String,
     #[serde(default)]
     pub defaults: EpisodeDefaults,
+    #[serde(default, skip_serializing_if = "EpisodeStageSpec::is_empty")]
+    pub stage: EpisodeStageSpec,
     #[serde(default)]
     pub finals: Vec<FinalExport>,
     #[serde(default)]
@@ -416,6 +437,8 @@ pub struct EpisodeDetail {
     pub script_text: String,
     pub script_hash: String,
     pub has_notes: bool,
+    pub stage_entry_path: String,
+    pub stage_entry_exists: bool,
     pub files: BTreeMap<String, Vec<FolderFile>>,
     pub total_render_jobs: u32,
     pub total_tts_jobs: u32,
@@ -606,6 +629,10 @@ pub fn init_episode(root: &Path, raw_id: &str, title: &str) -> Result<EpisodeDet
         title: clean_title.to_owned(),
         status: default_episode_status(),
         defaults,
+        stage: EpisodeStageSpec {
+            entry_html: "舞台/index.html".into(),
+            ..Default::default()
+        },
         finals: Vec::new(),
         shots: Vec::new(),
         updated_at: now_iso(),
@@ -920,6 +947,15 @@ pub fn load_episode(root: &Path, selector: &str) -> Result<EpisodeDetail> {
         (String::new(), String::new())
     };
     let has_notes = dir.join(EPISODE_NOTES_FILE).is_file();
+    let stage_entry_path = {
+        let raw = manifest.stage.entry_html.trim().replace('\\', "/");
+        if raw.is_empty() || Path::new(&raw).is_absolute() || raw.split('/').any(|s| s == "..") {
+            "舞台/index.html".to_owned()
+        } else {
+            raw
+        }
+    };
+    let stage_entry_exists = dir.join(&stage_entry_path).is_file();
 
     let mut files: BTreeMap<String, Vec<FolderFile>> = BTreeMap::new();
     for folder in EPISODE_SUBDIRS {
@@ -971,6 +1007,8 @@ pub fn load_episode(root: &Path, selector: &str) -> Result<EpisodeDetail> {
         script_text,
         script_hash,
         has_notes,
+        stage_entry_path,
+        stage_entry_exists,
         files,
         total_render_jobs: render_jobs.len() as u32,
         total_tts_jobs: tts_jobs.len() as u32,

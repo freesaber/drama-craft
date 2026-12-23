@@ -324,12 +324,19 @@ export type ShotPatch = Partial<Omit<ShotManifest, "id">> & {
   assembledBlend?: string;
 };
 
+export interface EpisodeStageSpec {
+  sceneSummary?: string;
+  entryHtml?: string;
+  featuredAssetIds?: string[];
+}
+
 export interface EpisodeManifest {
   schemaVersion: number;
   episodeId: string;
   title: string;
   status: string;
   defaults: EpisodeDefaults;
+  stage?: EpisodeStageSpec;
   finals: FinalExport[];
   shots: ShotManifest[];
   updatedAt: string;
@@ -366,6 +373,8 @@ export interface EpisodeDetail {
   scriptText: string;
   scriptHash: string;
   hasNotes: boolean;
+  stageEntryPath: string;
+  stageEntryExists: boolean;
   files: Record<string, FolderFile[]>;
   totalRenderJobs: number;
   totalTtsJobs: number;

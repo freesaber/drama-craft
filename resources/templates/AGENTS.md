@@ -24,12 +24,13 @@
 └── episodes/
     └── 0001-殿前归信/
         ├── 剧本.md           # 人类可读分集剧本与导演笔记
-        ├── manifest.json     # 分镜状态真相源（schemaVersion: 3）
+        ├── manifest.json     # 分镜状态真相源（schemaVersion: 3，含 stage 集级设定与 shots 分镜段）
+        ├── 舞台/             # 一集一份 Three.js 舞台工程（index.html + stage.js + shots.js）
         ├── 配音/             # TTS 干声 + 口型包络 *_lipsync.json
         ├── 音轨/             # BGM / 音效
         ├── 字幕/             # .srt / .ass
-        ├── 脚本/             # build_shot.py、单镜 job JSON 与可选覆盖脚本
-        ├── 制作/             # 装配 .blend、渲染 MP4、渲染包 bundles/、logs/
+        ├── 脚本/             # 可选 Blender build_shot.py / 单镜参数
+        ├── 制作/             # 录出或渲染的各段 MP4、渲染包 bundles/、logs/
         └── 成片_v01.mp4      # FFmpeg 合成成片
 ```
 

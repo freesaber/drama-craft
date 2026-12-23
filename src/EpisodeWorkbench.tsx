@@ -16,7 +16,7 @@ import type {
   ShotManifest,
 } from "./types";
 
-const FOLDERS = ["配音", "音轨", "字幕", "脚本", "制作"] as const;
+const FOLDERS = ["舞台", "配音", "音轨", "字幕", "脚本", "制作"] as const;
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -72,7 +72,8 @@ export default function EpisodeWorkbench({
 }) {
   const { manifest } = detail;
   const [subTab, setSubTab] = useState<"review" | "script" | "files" | "finals">("review");
-  const [activeFolder, setActiveFolder] = useState<string>("配音");
+  const [activeFolder, setActiveFolder] = useState<string>("舞台");
+  const [showFixedOverview, setShowFixedOverview] = useState(true);
   const [expandedShot, setExpandedShot] = useState<string | null>(null);
   const [historyPreviewTaskId, setHistoryPreviewTaskId] = useState<string | null>(null);
   const [renderModalShot, setRenderModalShot] = useState<ShotManifest | null>(null);
@@ -117,6 +118,47 @@ export default function EpisodeWorkbench({
     () => assetCatalog.filter((a) => a.type === "scene"),
     [assetCatalog],
   );
+
+  // Deduplicated fixed assets used across this episode (shown once in top panel).
+  const episodeAssets = useMemo(() => {
+    const typeOrder: Record<string, number> = {
+      scene: 0,
+      character: 1,
+      prop: 2,
+      motion: 3,
+      texture: 4,
+      voice: 5,
+    };
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const push = (id?: string) => {
+      const clean = id?.trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      ids.push(clean);
+    };
+    for (const id of manifest.stage?.featuredAssetIds ?? []) push(id);
+    for (const shot of manifest.shots) {
+      push(shot.sceneAssetId);
+      for (const m of shot.cast) push(m.assetId);
+    }
+    const list = ids
+      .map((id) => assetsById.get(id))
+      .filter((a): a is AssetEntry => Boolean(a));
+    list.sort((a, b) => (typeOrder[a.type] ?? 9) - (typeOrder[b.type] ?? 9));
+    return list;
+  }, [assetsById, manifest.shots, manifest.stage?.featuredAssetIds]);
+
+  const stageFiles = detail.files["舞台"] ?? [];
+  const episodeSceneSummary = useMemo(() => {
+    const explicit = manifest.stage?.sceneSummary?.trim();
+    if (explicit) return explicit;
+    const primaryScene = episodeAssets.find((a) => a.type === "scene");
+    if (!primaryScene) return "";
+    return primaryScene.notes
+      ? `${primaryScene.name} — ${primaryScene.notes}`
+      : primaryScene.name;
+  }, [episodeAssets, manifest.stage?.sceneSummary]);
 
   const renderRoutes = useMemo(
     () => routes.filter((r) => r.modality === "render"),
@@ -287,6 +329,20 @@ export default function EpisodeWorkbench({
     0,
   );
   const epFullDir = `${project.root.replace(/[\\/]+$/, "")}\\episodes\\${detail.dirName}`;
+  const stageFullDir = `${epFullDir}\\舞台`;
+
+  const openStageEntry = () => {
+    void api
+      .openMedia(project.handle, detail.documentPath, detail.stageEntryPath)
+      .catch((e) => onError(errorMessage(e)));
+  };
+
+  const openStageDir = () => {
+    void api
+      .openDirectory(stageFullDir)
+      .catch(() => api.openDirectory(epFullDir))
+      .catch((e) => onError(errorMessage(e)));
+  };
 
   return (
     <div className="episode-workbench">
@@ -304,11 +360,17 @@ export default function EpisodeWorkbench({
           </div>
           <p className="muted">
             分镜 {manifest.shots.length} · 对白 {totalLines} 句
-            {readyLines > 0 ? `（已配音 ${readyLines} 句）` : ""} · 已选视频 {mergeableCount} · 渲染记录 {detail.totalRenderJobs} 条
+            {readyLines > 0 ? `（已配音 ${readyLines} 句）` : ""} · 已选视频 {mergeableCount} · 舞台脚本{" "}
+            {detail.stageEntryExists ? "已就绪" : "待生成"}
           </p>
         </div>
 
         <div className="inline-actions">
+          {detail.stageEntryExists && (
+            <button type="button" onClick={openStageEntry}>
+              浏览器预览舞台
+            </button>
+          )}
           <button type="button" onClick={() => setShowAddShot((v) => !v)}>
             + 新增分镜
           </button>
@@ -397,337 +459,402 @@ export default function EpisodeWorkbench({
       </div>
 
       {subTab === "review" && (
-        <div className="shot-review-list">
-          {!manifest.shots.length ? (
-            <div className="empty-panel">
-              <p className="muted">
-                本集暂无分镜。可点击「+ 新增分镜」添加，或让 Codex / 反重力 通过 `drama-craft-cli shot upsert` 写入。
-              </p>
-            </div>
-          ) : (
-            manifest.shots.map((shot) => {
-              const history = jobsByShot[shot.id] ?? [];
-              const isBusy = busyShotId === shot.id;
-              const sceneAsset = assetsById.get(shot.sceneAssetId);
-              const specPreview = JSON.stringify(
-                {
-                  scene: shot.sceneAssetId || null,
-                  camera: shot.camera,
-                  cast: shot.cast,
-                  customScript: shot.customScript ?? null,
-                },
-                null,
-                2,
-              );
+        <div className="episode-split-view">
+          {/* Top section: Episode-wide fixed assets, scene description & Three.js stage bundle */}
+          <section className="episode-fixed-panel">
+            <header className="episode-fixed-head">
+              <div className="episode-fixed-title">
+                <strong>本集固定设定 · 舞台与资产</strong>
+                <span
+                  className={`pill ${detail.stageEntryExists ? "status-completed" : "status-pending"}`}
+                >
+                  {detail.stageEntryPath} · {detail.stageEntryExists ? "已就绪" : "待生成"}
+                </span>
+                <span className="muted">
+                  出场资产 {episodeAssets.length} 项 · 舞台文件 {stageFiles.length} 个
+                </span>
+              </div>
+              <div className="inline-actions">
+                <button
+                  type="button"
+                  disabled={!detail.stageEntryExists}
+                  onClick={openStageEntry}
+                >
+                  预览舞台 HTML
+                </button>
+                <button type="button" onClick={openStageDir}>
+                  打开舞台目录
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFixedOverview((v) => !v)}
+                >
+                  {showFixedOverview ? "收起" : "展开"}
+                </button>
+              </div>
+            </header>
 
-              return (
-                <article key={shot.id} className="shot-review-card">
-                  <header className="shot-card-head">
-                    <div className="shot-card-title">
-                      <strong>{shot.id}</strong>
-                      <span>{shot.title || "未命名镜头"}</span>
-                      <span className="pill">
-                        {shot.timing.durationSec.toFixed(2)}s · {shot.timing.frameEnd}f @{shot.timing.fps}fps
-                      </span>
-                    </div>
-                    <div className="inline-actions">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        className={shot.reviewStatus === "approved" ? "primary-button" : ""}
-                        onClick={() => void updateShot(shot.id, { reviewStatus: "approved" })}
-                      >
-                        通过
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        className={shot.reviewStatus === "rejected" ? "danger-button" : ""}
-                        onClick={() => void updateShot(shot.id, { reviewStatus: "rejected" })}
-                      >
-                        需修改
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        className="primary-button"
-                        onClick={() => setRenderModalShot(shot)}
-                      >
-                        装配 / 渲染
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void importShotVideo(shot)}
-                      >
-                        上传视频
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExpandedShot(shot.id);
-                          setHistoryPreviewTaskId(null);
-                        }}
-                      >
-                        历史版本 ({history.length})
-                      </button>
-                    </div>
-                  </header>
+            {showFixedOverview && (
+              <div className="episode-fixed-body">
+                {(episodeSceneSummary || stageFiles.length > 0) && (
+                  <div className="episode-stage-meta">
+                    {episodeSceneSummary && (
+                      <p className="episode-scene-desc">{episodeSceneSummary}</p>
+                    )}
+                    {stageFiles.length > 0 && (
+                      <div className="episode-stage-files">
+                        <span className="muted">舞台脚本：</span>
+                        {stageFiles.map((f) => (
+                          <button
+                            key={f.relativePath}
+                            type="button"
+                            className="stage-file-chip"
+                            title={f.relativePath}
+                            onClick={() => {
+                              if (f.name.toLowerCase().endsWith(".html")) {
+                                void api
+                                  .openMedia(project.handle, detail.documentPath, f.relativePath)
+                                  .catch((e) => onError(errorMessage(e)));
+                              } else {
+                                void api
+                                  .revealProjectMedia(
+                                    project.handle,
+                                    detail.documentPath,
+                                    f.relativePath,
+                                  )
+                                  .catch((e) => onError(errorMessage(e)));
+                              }
+                            }}
+                          >
+                            {f.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                  {shot.summary && <p className="shot-summary">{shot.summary}</p>}
-
-                  {/* Preserved equal-height left/right storyboard layout */}
-                  <div className="shot-main-layout">
-                    <div className="shot-left-pane">
-                      <div className="shot-refs-section">
-                        <div className="slot-label">
-                          场景与 3D 资产（{(sceneAsset ? 1 : 0) + shot.cast.length}）
-                        </div>
-                        <div className="shot-ref-grid">
-                          {sceneAsset && (
-                            <div className="shot-ref-card">
-                              <div className="shot-ref-tag">
-                                <span>场景</span>
-                                <span className="shot-ref-name" title={sceneAsset.file}>
-                                  {sceneAsset.name}
-                                </span>
+                {episodeAssets.length === 0 ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    本集尚未关联场景或 3D 资产。
+                  </p>
+                ) : (
+                  <div className="episode-asset-strip">
+                    {episodeAssets.map((asset) => {
+                      const thumbRef = asset.thumbnail || asset.turnaround;
+                      const revealRef = asset.file || asset.turnaround;
+                      const hasModel = Boolean(asset.file);
+                      return (
+                        <article key={asset.id} className="episode-asset-tile">
+                          <div className="episode-asset-tile-head">
+                            <span className="episode-asset-type">
+                              {ui.labels.assetType(asset.type)}
+                            </span>
+                            <span
+                              className={`episode-asset-badge ${hasModel ? "is-3d" : ""}`}
+                            >
+                              {hasModel
+                                ? (asset.format || "3D").toUpperCase()
+                                : asset.type === "character"
+                                  ? "3视图"
+                                  : "参考图"}
+                            </span>
+                          </div>
+                          <div className="episode-asset-tile-name" title={asset.name}>
+                            {asset.name}
+                          </div>
+                          <div className="episode-asset-tile-media">
+                            {thumbRef ? (
+                              <Asset
+                                project={project}
+                                document=""
+                                reference={thumbRef}
+                                refreshKey={refreshKey}
+                                hero
+                                compact
+                                hideAvailableState
+                              />
+                            ) : (
+                              <div className="media-placeholder">
+                                <strong>.{(asset.format || "3D").toUpperCase()}</strong>
                               </div>
-                              <div className="shot-ref-thumb">
-                                {sceneAsset.thumbnail || sceneAsset.turnaround ? (
-                                  <Asset
-                                    project={project}
-                                    document=""
-                                    reference={(sceneAsset.thumbnail || sceneAsset.turnaround)!}
-                                    refreshKey={refreshKey}
-                                    hero
-                                    compact
-                                    hideAvailableState
-                                  />
-                                ) : (
-                                  <div className="media-placeholder">
-                                    .{(sceneAsset.format || "BLEND").toUpperCase()}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="shot-ref-actions">
-                                {sceneAsset.file && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void api
-                                        .openInBlender(project.handle, "", sceneAsset.file)
-                                        .catch((e) => onError(errorMessage(e)))
-                                    }
-                                  >
-                                    Blender
-                                  </button>
-                                )}
+                            )}
+                          </div>
+                          {revealRef && (
+                            <div className="shot-ref-actions">
+                              {asset.file && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     void api
-                                      .revealSharedAsset(
-                                        project.handle,
-                                        sceneAsset.file || sceneAsset.turnaround!,
-                                      )
+                                      .openInBlender(project.handle, "", asset.file)
                                       .catch((e) => onError(errorMessage(e)))
                                   }
                                 >
-                                  打开
+                                  Blender
                                 </button>
-                              </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void api
+                                    .revealSharedAsset(project.handle, revealRef)
+                                    .catch((e) => onError(errorMessage(e)))
+                                }
+                              >
+                                打开
+                              </button>
                             </div>
                           )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
 
-                          {shot.cast.map((member, idx) => {
-                            const asset = assetsById.get(member.assetId);
-                            const name = asset?.name || member.assetId;
-                            const file = asset?.file;
-                            const thumbRef = asset?.thumbnail || asset?.turnaround;
-                            const revealRef = file || asset?.turnaround;
-                            return (
-                              <div key={`${member.assetId}:${idx}`} className="shot-ref-card">
-                                <div className="shot-ref-tag">
-                                  <span>{asset ? ui.labels.assetType(asset.type) : "资产"}</span>
-                                  <span className="shot-ref-name" title={revealRef || member.assetId}>
-                                    {name}
-                                  </span>
-                                </div>
-                                <div className="shot-ref-thumb">
-                                  {thumbRef ? (
-                                    <Asset
-                                      project={project}
-                                      document=""
-                                      reference={thumbRef}
-                                      refreshKey={refreshKey}
-                                      hero
-                                      compact
-                                      hideAvailableState
-                                    />
-                                  ) : (
-                                    <div className="media-placeholder">
-                                      .{(asset?.format || "3D").toUpperCase()}
+          {/* Bottom section: Per-shot video segments (Left description + Right video preview) */}
+          <div className="shot-review-list">
+            {!manifest.shots.length ? (
+              <div className="empty-panel">
+                <p className="muted">
+                  本集暂无分镜视频段。可点击「+ 新增分镜」添加，或让 Codex / 反重力 通过 `drama-craft-cli shot upsert` 写入。
+                </p>
+              </div>
+            ) : (
+              manifest.shots.map((shot) => {
+                const history = jobsByShot[shot.id] ?? [];
+                const isBusy = busyShotId === shot.id;
+                const sceneAsset = assetsById.get(shot.sceneAssetId);
+                const specPreview = JSON.stringify(
+                  {
+                    scene: shot.sceneAssetId || null,
+                    camera: shot.camera,
+                    cast: shot.cast,
+                    customScript: shot.customScript ?? null,
+                  },
+                  null,
+                  2,
+                );
+
+                return (
+                  <article key={shot.id} className="shot-review-card">
+                    <header className="shot-card-head">
+                      <div className="shot-card-title">
+                        <strong>{shot.id}</strong>
+                        <span>{shot.title || "未命名镜头"}</span>
+                        <span className="pill">
+                          {shot.timing.durationSec.toFixed(2)}s · {shot.timing.frameEnd}f @{shot.timing.fps}fps
+                        </span>
+                      </div>
+                      <div className="inline-actions">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          className={shot.reviewStatus === "approved" ? "primary-button" : ""}
+                          onClick={() => void updateShot(shot.id, { reviewStatus: "approved" })}
+                        >
+                          通过
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          className={shot.reviewStatus === "rejected" ? "danger-button" : ""}
+                          onClick={() => void updateShot(shot.id, { reviewStatus: "rejected" })}
+                        >
+                          需修改
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setRenderModalShot(shot)}
+                        >
+                          装配 / 渲染
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void importShotVideo(shot)}
+                        >
+                          上传视频
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpandedShot(shot.id);
+                            setHistoryPreviewTaskId(null);
+                          }}
+                        >
+                          历史版本 ({history.length})
+                        </button>
+                      </div>
+                    </header>
+
+                    {/* Left: Shot description & dialogue | Right: Generated video preview */}
+                    <div className="shot-main-layout">
+                      <div className="shot-left-pane">
+                        {(sceneAsset || shot.cast.length > 0) && (
+                          <div className="shot-cast-chips">
+                            {sceneAsset && (
+                              <span className="shot-cast-chip is-scene">
+                                场景 · {sceneAsset.name}
+                              </span>
+                            )}
+                            {shot.cast.map((member, idx) => {
+                              const asset = assetsById.get(member.assetId);
+                              return (
+                                <span
+                                  key={`${member.assetId}:${idx}`}
+                                  className="shot-cast-chip"
+                                  title={member.slot || undefined}
+                                >
+                                  {asset?.name || member.assetId}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {shot.summary && (
+                          <div className="shot-desc-block">
+                            <div className="slot-label">画面与动作描述</div>
+                            <p className="shot-desc-text">{shot.summary}</p>
+                          </div>
+                        )}
+
+                        <div className="shot-refs-section shot-dialogue-section">
+                          <div className="slot-label">
+                            对白（{shot.lines.length} 句）
+                          </div>
+                          {shot.lines.length === 0 ? (
+                            <p className="muted" style={{ margin: 0 }}>
+                              本镜无对白。
+                            </p>
+                          ) : (
+                            <div className="shot-dialogue-list">
+                              {shot.lines.map((line) => (
+                                <div key={line.lineId} className="shot-dialogue-item">
+                                  <div className="shot-dialogue-head">
+                                    <span className="shot-dialogue-speaker">
+                                      {line.lineId} · {line.speaker || line.characterId}
+                                    </span>
+                                    {line.emotion && (
+                                      <span className="shot-dialogue-tag">{line.emotion}</span>
+                                    )}
+                                    {line.durationSec ? (
+                                      <span className="shot-dialogue-dur">
+                                        {line.durationSec.toFixed(2)}s
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <p className="shot-dialogue-text">{line.text}</p>
+                                  {line.audioFile && (
+                                    <div className="shot-audio-player">
+                                      <Asset
+                                        project={project}
+                                        document={detail.documentPath}
+                                        reference={line.audioFile}
+                                        refreshKey={refreshKey}
+                                        compact
+                                      />
                                     </div>
                                   )}
                                 </div>
-                                {revealRef && (
-                                  <div className="shot-ref-actions">
-                                    {file && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void api
-                                            .openInBlender(project.handle, "", file)
-                                            .catch((e) => onError(errorMessage(e)))
-                                        }
-                                      >
-                                        Blender
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void api
-                                          .revealSharedAsset(project.handle, revealRef)
-                                          .catch((e) => onError(errorMessage(e)))
-                                      }
-                                    >
-                                      打开
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                          {!sceneAsset && shot.cast.length === 0 && (
-                            <div className="media-placeholder">尚未绑定 3D 场景或角色资产</div>
+                              ))}
+                            </div>
                           )}
                         </div>
-                      </div>
 
-                      <div className="shot-refs-section">
-                        <div className="slot-label">
-                          对白（{shot.lines.length} 句）
-                        </div>
-                        {shot.lines.length === 0 ? (
-                          <p className="muted">本镜无对白。</p>
-                        ) : (
-                          <div className="shot-dialogue-list">
-                            {shot.lines.map((line) => (
-                              <div key={line.lineId} className="shot-dialogue-item">
-                                <div className="shot-dialogue-head">
-                                  <span className="shot-dialogue-speaker">
-                                    {line.lineId} · {line.speaker || line.characterId}
-                                  </span>
-                                  {line.emotion && (
-                                    <span className="shot-dialogue-tag">{line.emotion}</span>
-                                  )}
-                                  {line.durationSec ? (
-                                    <span className="shot-dialogue-dur">
-                                      {line.durationSec.toFixed(2)}s
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <p className="shot-dialogue-text">{line.text}</p>
-                                {line.audioFile && (
-                                  <div className="shot-audio-player">
-                                    <Asset
-                                      project={project}
-                                      document={detail.documentPath}
-                                      reference={line.audioFile}
-                                      refreshKey={refreshKey}
-                                      compact
-                                    />
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="shot-right-pane">
-                      <div className="shot-media-slot shot-video-slot">
-                        <div className="slot-label">
-                          当前选中视频
-                          {shot.render.selectedVideo && (
-                            <span className="slot-actions">
+                        <details className="shot-tech-details">
+                          <summary>
+                            <span>技术参数 / 机位 JSON</span>
+                            <span
+                              className="slot-actions"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {shot.customScript && (
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() =>
+                                    onOpenDoc(
+                                      shot.customScript!.includes("/")
+                                        ? shot.customScript!
+                                        : `episodes/${detail.dirName}/${shot.customScript!}`,
+                                    )
+                                  }
+                                >
+                                  编辑脚本
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="text-button"
-                                onClick={() =>
-                                  setPlayerTarget({
-                                    reference: shot.render.selectedVideo!,
-                                    title: `${shot.id} · ${shot.title}`,
-                                  })
-                                }
+                                onClick={() => copyText(specPreview, `${shot.id}:spec`)}
                               >
-                                放大播放
-                              </button>
-                              <button
-                                type="button"
-                                className="text-button"
-                                onClick={() => setTrimRef(shot.render.selectedVideo!)}
-                              >
-                                裁切
+                                {copiedKey === `${shot.id}:spec` ? "已复制" : "复制 JSON"}
                               </button>
                             </span>
+                          </summary>
+                          <pre className="prompt-pre shot-prompt-pre">{specPreview}</pre>
+                        </details>
+                      </div>
+
+                      <div className="shot-right-pane">
+                        <div className="shot-media-slot shot-video-slot">
+                          <div className="slot-label">
+                            视频预览
+                            {shot.render.selectedVideo && (
+                              <span className="slot-actions">
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() =>
+                                    setPlayerTarget({
+                                      reference: shot.render.selectedVideo!,
+                                      title: `${shot.id} · ${shot.title}`,
+                                    })
+                                  }
+                                >
+                                  放大播放
+                                </button>
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  onClick={() => setTrimRef(shot.render.selectedVideo!)}
+                                >
+                                  裁切
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                          {shot.render.selectedVideo ? (
+                            <Asset
+                              project={project}
+                              document={detail.documentPath}
+                              reference={shot.render.selectedVideo}
+                              refreshKey={refreshKey}
+                              hero
+                              hideAvailableState
+                            />
+                          ) : (
+                            <div className="media-placeholder shot-video-placeholder">
+                              <strong>尚未生成视频</strong>
+                              <span className="muted">
+                                由舞台脚本渲染输出，或点击上方「上传视频」导入
+                              </span>
+                            </div>
                           )}
                         </div>
-                        {shot.render.selectedVideo ? (
-                          <Asset
-                            project={project}
-                            document={detail.documentPath}
-                            reference={shot.render.selectedVideo}
-                            refreshKey={refreshKey}
-                            hero
-                            hideAvailableState
-                          />
-                        ) : (
-                          <div className="media-placeholder shot-video-placeholder">
-                            尚未生成或导入视频
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="shot-prompt-box">
-                        <div className="slot-label">
-                          机位 / 走位 / 脚本参数（JSON）
-                          <span className="slot-actions">
-                            {shot.customScript && (
-                              <button
-                                type="button"
-                                className="text-button"
-                                onClick={() =>
-                                  onOpenDoc(
-                                    shot.customScript!.includes("/")
-                                      ? shot.customScript!
-                                      : `episodes/${detail.dirName}/${shot.customScript!}`,
-                                  )
-                                }
-                              >
-                                编辑脚本
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="text-button"
-                              onClick={() => copyText(specPreview, `${shot.id}:spec`)}
-                            >
-                              {copiedKey === `${shot.id}:spec` ? "已复制" : "复制 JSON"}
-                            </button>
-                          </span>
-                        </div>
-                        <pre className="prompt-pre shot-prompt-pre">{specPreview}</pre>
                       </div>
                     </div>
-                  </div>
-
-                </article>
-              );
-            })
-          )}
+                  </article>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
