@@ -642,13 +642,6 @@ export default function App() {
                           <span>
                             {ep.shotCount} 镜 · 成片 {ep.finalCount}
                           </span>
-                          <span>
-                            {ep.approvals.script.approved && ep.approvals.upscale.approved
-                              ? "剧本✓ 高清✓"
-                              : ep.approvals.script.approved
-                                ? "剧本✓"
-                                : "待审"}
-                          </span>
                         </div>
                       </button>
                     );
@@ -718,7 +711,6 @@ export default function App() {
                   onNotify={setNotice}
                   onError={setError}
                   onOpenSettings={() => setApiDialogOpen(true)}
-                  onOpenDoc={(path) => setTarget({ kind: "doc", path })}
                 />
               )}
               {target.kind === "episode" && !episodeDetail && (

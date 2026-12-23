@@ -52,7 +52,6 @@ export default function EpisodeWorkbench({
   onNotify,
   onError,
   onOpenSettings,
-  onOpenDoc,
 }: {
   project: Project;
   detail: EpisodeDetail;
@@ -65,7 +64,6 @@ export default function EpisodeWorkbench({
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
   onOpenSettings: () => void;
-  onOpenDoc: (relativePath: string) => void;
 }) {
   const policy = effectivePolicy ?? settings.policy ?? DEFAULT_GENERATION_POLICY;
   const { manifest } = detail;
@@ -412,9 +410,6 @@ export default function EpisodeWorkbench({
             <h2>
               第 {manifest.episodeId} 集 · {manifest.title}
             </h2>
-            <span className={`pill status-${manifest.status}`}>
-              {ui.labels.episodeStatus(manifest.status)}
-            </span>
             {activeRecordsCount > 0 && (
               <span className="pill status-running">
                 生成中 {activeRecordsCount}
@@ -480,24 +475,6 @@ export default function EpisodeWorkbench({
             成片 ({manifest.finals.length})
           </button>
         </div>
-        <div className="inline-actions">
-          {detail.hasNotes && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => onOpenDoc(`episodes/${detail.dirName}/制作说明.md`)}
-            >
-              查看制作说明
-            </button>
-          )}
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => onOpenDoc(`episodes/${detail.dirName}/manifest.json`)}
-          >
-            编辑分镜数据
-          </button>
-        </div>
       </div>
 
       {subTab === "review" && (
@@ -511,12 +488,6 @@ export default function EpisodeWorkbench({
           ) : (
             manifest.shots.map((shot) => {
               const history = recordsByShot[shot.id] ?? [];
-              const counts = detail.shotAttempts[shot.id] ?? {
-                draft: 0,
-                finalTier: 0,
-                manual: 0,
-                total: 0,
-              };
               const isBusy = busyShotId === shot.id;
               const noteValue =
                 noteDrafts[shot.id] !== undefined ? noteDrafts[shot.id] : shot.reviewNote;
@@ -526,7 +497,7 @@ export default function EpisodeWorkbench({
               return (
                 <article
                   key={shot.id}
-                  className={`shot-review-card review-${shot.reviewStatus}`}
+                  className="shot-review-card"
                 >
                   <header className="shot-card-head">
                     <div className="shot-card-title">
@@ -534,16 +505,6 @@ export default function EpisodeWorkbench({
                       <span>{shot.title || "未命名镜头"}</span>
                       <span className="pill">
                         {ui.generation.durationLabel(shot.duration)}
-                      </span>
-                      <span className={`pill status-${shot.status}`}>
-                        {ui.labels.shotStatus(shot.status)}
-                      </span>
-                      <span className={`pill review-pill-${shot.reviewStatus}`}>
-                        {ui.labels.reviewStatus(shot.reviewStatus)}
-                      </span>
-                      <span className="muted">
-                        低清 {counts.draft}/{policy.maxDraftAttempts} · 高清 {counts.finalTier}/{policy.maxFinalAttempts}
-                        {counts.manual ? ` · 手动 ${counts.manual}` : ""}
                       </span>
                     </div>
                     <div className="inline-actions">
@@ -1115,6 +1076,7 @@ export default function EpisodeWorkbench({
                     reference={item.file}
                     refreshKey={refreshKey}
                     hero
+                    compact
                   />
                 </article>
               ))}
