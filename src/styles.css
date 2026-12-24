@@ -6867,6 +6867,13 @@ input[type="radio"] {
   max-height: 200px;
   object-fit: contain;
   border-radius: var(--radius-sm);
+}
+
+.shared-asset-grid img {
+  background: transparent;
+}
+
+.shared-asset-grid video {
   background: #0f172a;
 }
 
