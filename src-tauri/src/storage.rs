@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 pub const PROJECT_FORMAT_VERSION: u32 = 2;
 pub const PROJECT_LAYOUT: &str = "episodes-v2";
 pub const SHARED_ASSETS_DIR: &str = "公共素材";
-pub const SHARED_ASSET_SUBDIRS: [&str; 4] = ["角色", "场景", "机位图", "道具"];
+pub const SHARED_ASSET_SUBDIRS: [&str; 6] = ["角色", "场景", "机位图", "道具", "音色", "其他"];
 pub const RAW_SCRIPT_DIR: &str = "原始剧本";
 pub const EPISODES_DIR: &str = "episodes";
 
@@ -390,12 +390,6 @@ fn metadata_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((dir, file))
 }
 
-fn has_extension(path: &Path, allowed: &[&str]) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| allowed.iter().any(|item| value.eq_ignore_ascii_case(item)))
-}
-
 pub fn regular_path(path: &Path) -> String {
     let value = path.to_string_lossy();
     #[cfg(windows)]
@@ -482,25 +476,6 @@ pub fn rename_project(root: &Path, name: &str, rename_folder: bool) -> Result<Pa
     Ok(destination)
 }
 
-fn scan_voice_catalog(voice_dir: &Path) -> Vec<String> {
-    let Ok(dir) = fs::canonicalize(voice_dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<String> = WalkDir::new(&dir)
-        .follow_links(false)
-        .max_depth(2)
-        .into_iter()
-        .filter_map(std::result::Result::ok)
-        .filter(|e| {
-            e.file_type().is_file()
-                && has_extension(e.path(), &["mp3", "wav", "flac", "ogg", "m4a"])
-        })
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    files.sort();
-    files
-}
-
 fn optional_dir_string(path: Option<&Path>) -> Result<Option<String>> {
     let Some(raw) = path else {
         return Ok(None);
@@ -560,17 +535,7 @@ pub fn create_project(
         "全剧人物与对白.md",
         &templates::render_characters(data_dir, name),
     )?;
-    let voice_catalog = voice_source
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(scan_voice_catalog)
-        .unwrap_or_default();
-    let agents_content = templates::render_agents(
-        data_dir,
-        name,
-        characters.as_deref(),
-        voices.as_deref(),
-        &voice_catalog,
-    );
+    let agents_content = templates::render_agents(data_dir, name);
     create_document(&root, "AGENTS.md", &agents_content)?;
     atomic_write(
         &root.join("assets.json"),

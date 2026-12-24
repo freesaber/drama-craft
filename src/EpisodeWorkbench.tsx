@@ -4,6 +4,7 @@ import { api, errorMessage } from "./api";
 import { ui } from "./i18n";
 import ManualGenerateModal from "./ManualGenerateModal";
 import MergeDialog from "./MergeDialog";
+import { formatResolutionDisplay } from "./taskDisplay";
 import Preview, { Asset } from "./Preview";
 import VideoPlayerModal from "./VideoPlayerModal";
 import VideoTrimModal from "./VideoTrimModal";
@@ -18,8 +19,6 @@ import type {
 } from "./types";
 import { DEFAULT_GENERATION_POLICY } from "./videoWorkflows";
 
-const FOLDERS = ["素材", "制作", "验收", "配音", "音轨", "字幕"] as const;
-
 function isTerminal(status: string) {
   return [
     "completed",
@@ -32,12 +31,6 @@ function isTerminal(status: string) {
     "unknown",
     "download_failed",
   ].includes(status.toLowerCase());
-}
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export default function EpisodeWorkbench({
@@ -68,8 +61,7 @@ export default function EpisodeWorkbench({
   const policy = effectivePolicy ?? settings.policy ?? DEFAULT_GENERATION_POLICY;
   const { manifest } = detail;
 
-  const [subTab, setSubTab] = useState<"review" | "script" | "files" | "finals">("review");
-  const [activeFolder, setActiveFolder] = useState<string>("素材");
+  const [subTab, setSubTab] = useState<"review" | "script" | "finals">("review");
   const [expandedShot, setExpandedShot] = useState<string | null>(null);
   const [historyPreviewTaskId, setHistoryPreviewTaskId] = useState<string | null>(null);
   const [manualShot, setManualShot] = useState<ShotManifest | null>(null);
@@ -455,15 +447,6 @@ export default function EpisodeWorkbench({
             onClick={() => setSubTab("script")}
           >
             剧本阅读
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === "files"}
-            aria-pressed={subTab === "files"}
-            onClick={() => setSubTab("files")}
-          >
-            本集文件
           </button>
           <button
             type="button"
@@ -1003,50 +986,6 @@ export default function EpisodeWorkbench({
         </div>
       )}
 
-      {subTab === "files" && (
-        <div className="files-pane">
-          <div className="mode-switch">
-            {FOLDERS.map((folder) => (
-              <button
-                key={folder}
-                type="button"
-                aria-pressed={activeFolder === folder}
-                onClick={() => setActiveFolder(folder)}
-              >
-                {folder} ({(detail.files[folder] ?? []).length})
-              </button>
-            ))}
-          </div>
-          {!(detail.files[activeFolder] ?? []).length ? (
-            <div className="empty-panel">
-              <p className="muted">「{activeFolder}」中暂无文件。</p>
-            </div>
-          ) : (
-            <div className="shared-asset-grid">
-              {(detail.files[activeFolder] ?? []).map((file) =>
-                file.kind === "image" || file.kind === "audio" || file.kind === "video" ? (
-                  <Asset
-                    key={file.relativePath}
-                    project={project}
-                    document={detail.documentPath}
-                    reference={file.relativePath}
-                    refreshKey={refreshKey}
-                    hero
-                  />
-                ) : (
-                  <article key={file.relativePath} className="asset-card">
-                    <div className="asset-name">{file.name}</div>
-                    <div className="asset-path">
-                      {file.relativePath} · {formatBytes(file.size)}
-                    </div>
-                  </article>
-                ),
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       {subTab === "finals" && (
         <div className="finals-pane">
           {!manifest.finals.length ? (
@@ -1130,6 +1069,7 @@ export default function EpisodeWorkbench({
                     const isPreviewing = activeHistoryRecord?.taskId === rec.taskId;
                     const isBusy = busyShotId === activeHistoryShot.id;
                     const terminal = isTerminal(rec.status);
+                    const resolutionInfo = formatResolutionDisplay(rec);
                     return (
                       <article
                         key={rec.taskId}
@@ -1147,8 +1087,10 @@ export default function EpisodeWorkbench({
                       >
                         <div className="history-item-head">
                           <div className="history-item-badges">
-                            <span className={`pill tier-${rec.tier ?? "manual"}`}>
-                              {ui.labels.tier(rec.tier)}
+                            <span
+                              className={`pill ${resolutionInfo.isManual ? "tier-manual" : ""}`.trim()}
+                            >
+                              {resolutionInfo.badge}
                             </span>
                             <span className={`pill status-${rec.status.toLowerCase()}`}>
                               {ui.generation.status(rec.status)}
@@ -1162,7 +1104,9 @@ export default function EpisodeWorkbench({
 
                         <div className="history-item-meta">
                           <span>
-                            {rec.resolution} · {ui.generation.durationLabel(rec.duration)}
+                            {resolutionInfo.isManual
+                              ? ui.generation.durationLabel(rec.duration)
+                              : `${rec.resolution} · ${ui.generation.durationLabel(rec.duration)}`}
                           </span>
                           <span className="muted">
                             {ui.labels.platform(rec.platform)} / {rec.model || "工作流"}

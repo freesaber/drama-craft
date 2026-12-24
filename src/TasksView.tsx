@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api, errorMessage } from "./api";
 import { ui } from "./i18n";
+import { formatResolutionDisplay } from "./taskDisplay";
 import type { GenerationRecord, Project } from "./types";
 
 function isTerminal(status: string) {
@@ -34,7 +35,6 @@ export default function TasksView({
   onPlay: (record: GenerationRecord) => void;
 }) {
   const [filterStatus, setFilterStatus] = useState("all");
-  const [filterTier, setFilterTier] = useState("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -49,10 +49,9 @@ export default function TasksView({
         if (filterStatus === "active" && isTerminal(r.status)) return false;
         if (filterStatus === "completed" && !["completed", "success", "succeeded"].includes(r.status.toLowerCase())) return false;
         if (filterStatus === "failed" && !["failed", "error", "download_failed"].includes(r.status.toLowerCase())) return false;
-        if (filterTier !== "all" && (r.tier ?? "manual") !== filterTier) return false;
         return true;
       }),
-    [records, filterStatus, filterTier],
+    [records, filterStatus],
   );
 
   const pollAll = async () => {
@@ -118,15 +117,6 @@ export default function TasksView({
             <option value="completed">已完成</option>
             <option value="failed">失败</option>
           </select>
-          <select
-            value={filterTier}
-            onChange={(e) => setFilterTier(e.target.value)}
-          >
-            <option value="all">全部画质</option>
-            <option value="draft">低清</option>
-            <option value="final">高清</option>
-            <option value="manual">手动</option>
-          </select>
           <button
             type="button"
             className="primary-button"
@@ -156,7 +146,7 @@ export default function TasksView({
                 <tr>
                   <th>分集 / 镜号</th>
                   <th>平台 / 模型</th>
-                  <th>画质 / 分辨率</th>
+                  <th>分辨率</th>
                   <th>状态</th>
                   <th>本地文件 / 错误</th>
                   <th>时间</th>
@@ -166,6 +156,7 @@ export default function TasksView({
               <tbody>
                 {visible.map((record) => {
                   const terminal = isTerminal(record.status);
+                  const resolutionInfo = formatResolutionDisplay(record);
                   return (
                     <tr key={record.taskId}>
                       <td>
@@ -177,10 +168,14 @@ export default function TasksView({
                         <small className="muted">{record.model || record.provider?.profileId || "—"}</small>
                       </td>
                       <td>
-                        <span className={`pill tier-${record.tier ?? "manual"}`}>
-                          {ui.labels.tier(record.tier)}
+                        <span
+                          className={`pill ${resolutionInfo.isManual ? "tier-manual" : ""}`.trim()}
+                        >
+                          {resolutionInfo.badge}
                         </span>
-                        <div className="muted">{record.resolution}</div>
+                        {resolutionInfo.detail && (
+                          <div className="muted">{resolutionInfo.detail}</div>
+                        )}
                       </td>
                       <td>
                         <span className={`pill status-${record.status.toLowerCase()}`}>

@@ -24,41 +24,8 @@ fn load_template(data_dir: Option<&Path>, relative: &str, fallback: &str) -> Str
     fallback.to_owned()
 }
 
-pub fn render_agents(
-    data_dir: Option<&Path>,
-    project_name: &str,
-    character_dir: Option<&str>,
-    voice_dir: Option<&str>,
-    voice_catalog: &[String],
-) -> String {
-    let voice_text = voice_dir
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("未配置（可使用项目内配音目录或稍后在设置中指定）");
-    let char_text = character_dir
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("未配置");
-    let catalog_section = if voice_catalog.is_empty() {
-        String::new()
-    } else {
-        let mut lines = vec!["#### 初始化时扫描到的音色文件样本".to_owned()];
-        for file in voice_catalog.iter().take(60) {
-            lines.push(format!("- `{file}`"));
-        }
-        if voice_catalog.len() > 60 {
-            lines.push(format!(
-                "- （其余 {} 个请直接查看声音目录）",
-                voice_catalog.len() - 60
-            ));
-        }
-        lines.join("\n")
-    };
-    load_template(data_dir, "AGENTS.md", AGENTS_TEMPLATE)
-        .replace("{{PROJECT_NAME}}", project_name)
-        .replace("{{VOICE_DIRECTORY}}", voice_text)
-        .replace("{{CHARACTER_DIRECTORY}}", char_text)
-        .replace("{{VOICE_CATALOG_SECTION}}", &catalog_section)
+pub fn render_agents(data_dir: Option<&Path>, project_name: &str) -> String {
+    load_template(data_dir, "AGENTS.md", AGENTS_TEMPLATE).replace("{{PROJECT_NAME}}", project_name)
 }
 
 pub fn render_outline(data_dir: Option<&Path>, project_name: &str) -> String {
