@@ -228,6 +228,7 @@ export default function SharedAssetsView({
                       document=""
                       reference={item.file.relativePath}
                       refreshKey={effectiveRefreshKey}
+                      zoomable
                       hero
                       compact
                       hideAvailableState
@@ -290,6 +291,7 @@ export default function SharedAssetsView({
                       document=""
                       reference={item.file.relativePath}
                       refreshKey={effectiveRefreshKey}
+                      zoomable
                       hero
                       compact
                       hideAvailableState
