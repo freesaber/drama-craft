@@ -173,9 +173,6 @@ export default function TasksView({
                         >
                           {resolutionInfo.badge}
                         </span>
-                        {resolutionInfo.detail && (
-                          <div className="muted">{resolutionInfo.detail}</div>
-                        )}
                       </td>
                       <td>
                         <span className={`pill status-${record.status.toLowerCase()}`}>
