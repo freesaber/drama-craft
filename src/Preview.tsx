@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -14,6 +15,7 @@ export function Asset({
   refreshKey,
   hero = false,
   compact = false,
+  zoomable = false,
   hideAvailableState = false,
   onAvailability,
 }: {
@@ -23,12 +25,14 @@ export function Asset({
   refreshKey: number;
   hero?: boolean;
   compact?: boolean;
+  zoomable?: boolean;
   hideAvailableState?: boolean;
   onAvailability?: (exists: boolean) => void;
 }) {
   const [media, setMedia] = useState<Media | null>(null);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const availabilityCallback = useRef(onAvailability);
   availabilityCallback.current = onAvailability;
   useEffect(() => {
@@ -36,6 +40,7 @@ export function Asset({
     setMedia(null);
     setError("");
     setFailed(false);
+    setExpanded(false);
     api
       .media(project.handle, document, reference)
       .then((value) => {
@@ -73,6 +78,28 @@ export function Asset({
         </>
       )}
       {error && <p className="warning-text">{error}</p>}
+      {expanded && src && createPortal(
+        <dialog
+          className="shot-image-dialog"
+          aria-label="图片预览"
+          ref={(dialog) => {
+            if (dialog && !dialog.open) dialog.showModal();
+          }}
+          onClose={() => setExpanded(false)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) event.currentTarget.close();
+          }}
+        >
+          <header>
+            <strong>{reference.replace(/.*[/\\]/, "")}</strong>
+            <button type="button" onClick={(event) => event.currentTarget.closest("dialog")?.close()}>
+              关闭
+            </button>
+          </header>
+          <img src={src} alt={reference} />
+        </dialog>,
+        window.document.body,
+      )}
       {media && (
         <>
           {!compact && (!hideAvailableState || !media.exists) && (
@@ -93,6 +120,19 @@ export function Asset({
                 key={src}
                 src={src}
                 alt={reference}
+                {...(zoomable && {
+                  role: "button",
+                  tabIndex: 0,
+                  title: "点击放大查看",
+                  "aria-haspopup": "dialog" as const,
+                  onClick: () => setExpanded(true),
+                  onKeyDown: (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setExpanded(true);
+                    }
+                  },
+                })}
                 onError={() => {
                   setFailed(true);
                   availabilityCallback.current?.(false);

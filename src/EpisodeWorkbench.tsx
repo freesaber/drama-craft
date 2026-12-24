@@ -579,6 +579,7 @@ export default function EpisodeWorkbench({
                                         project={project}
                                         document={detail.documentPath}
                                         reference={refPath}
+                                        zoomable
                                         refreshKey={effectiveRefreshKey}
                                         hero
                                         compact
@@ -662,6 +663,7 @@ export default function EpisodeWorkbench({
                                 project={project}
                                 document={detail.documentPath}
                                 reference={frameRef}
+                                zoomable
                                 refreshKey={effectiveRefreshKey}
                                 hero
                                 compact
@@ -762,6 +764,7 @@ export default function EpisodeWorkbench({
                                     project={project}
                                     document={detail.documentPath}
                                     reference={refPath}
+                                    zoomable
                                     refreshKey={effectiveRefreshKey}
                                     hero
                                     compact
@@ -806,6 +809,22 @@ export default function EpisodeWorkbench({
                         <div className="shot-refs-section">
                           <div className="slot-label">
                             参考音色（{shot.audioRefs.length}）
+                            <span className="slot-actions">
+                              <button
+                                type="button"
+                                className="text-button"
+                                onClick={() =>
+                                  void handleCopyShotMediaBatch(
+                                    shot.audioRefs,
+                                    `${shot.id}:abatch`,
+                                  )
+                                }
+                              >
+                                {copiedKey.startsWith(`${shot.id}:abatch:`)
+                                  ? `已复制 ${copiedKey.split(":").pop()} 条`
+                                  : "复制全部"}
+                              </button>
+                            </span>
                           </div>
                           <div className="shot-audio-list">
                             {shot.audioRefs.map((audioPath, idx) => {
