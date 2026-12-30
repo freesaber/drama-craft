@@ -457,7 +457,7 @@ pub fn resolve_audio_settings(
             .map(|p| p.base_url.trim().trim_end_matches('/'))
             .filter(|s| !s.is_empty())
             .unwrap_or("https://maas.qianwenaiapi.com/api/v1");
-        format!("{base}/services/aigc/multimodal-generation/generation")
+        format!("{base}/services/audio/tts/SpeechSynthesizer")
     } else {
         profile.submit_url.clone()
     };

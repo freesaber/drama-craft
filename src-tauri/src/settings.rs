@@ -983,7 +983,7 @@ impl Configuration {
                     }
                     if profile.submit_url.is_empty() {
                         profile.submit_url = format!(
-                            "{provider_base_url}/services/aigc/multimodal-generation/generation"
+                            "{provider_base_url}/services/audio/tts/SpeechSynthesizer"
                         );
                     }
                     validate_http_url(&profile.submit_url, "提交任务地址")?;

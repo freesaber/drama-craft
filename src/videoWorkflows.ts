@@ -595,8 +595,9 @@ export const AUTODL_AUDIO_PRESETS = [
 
 /** 千问 AI 平台音频模型（共用千问 API Key，支持原生语音合成与参考音色复刻） */
 export const QIANWEN_AUDIO_OPTIONS = [
-  "qwen-audio-3.1-tts-flash",
   "qwen-audio-3.1-tts-next",
+  "qwen-audio-3.1-tts-plus",
+  "qwen-audio-3.1-tts-flash",
   "qwen-audio-3.0-tts-flash",
   "qwen3.8-omni-flash",
 ] as const;
@@ -647,7 +648,7 @@ export function audioApiProfile(
     modelFamilies: [],
     submitUrl:
       platform === "qianwen"
-        ? `${qianwenRoot}/services/aigc/multimodal-generation/generation`
+        ? `${qianwenRoot}/services/audio/tts/SpeechSynthesizer`
         : "",
     queryUrl: "",
     uploadUrl: "",

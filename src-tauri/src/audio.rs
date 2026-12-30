@@ -618,23 +618,49 @@ fn looks_like_audio_path(reference: &str) -> bool {
             .any(|ext| lower.ends_with(ext))
 }
 
-async fn resolve_qianwen_voice(
+enum QianwenVoiceSource {
+    Url(String),
+    DataUri { data_uri: String, hash: String },
+    VoiceId(String),
+}
+
+fn is_qianwen_tts_next(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().contains("tts-next")
+}
+
+fn qianwen_tts_submit_url(submit_url: &str, model: &str) -> Result<String> {
+    let trimmed = submit_url.trim().trim_end_matches('/');
+    parse_http_url(trimmed)?;
+    let lower_model = model.trim().to_ascii_lowercase();
+    if lower_model.starts_with("qwen-audio-")
+        && trimmed.ends_with("/services/aigc/multimodal-generation/generation")
+    {
+        let prefix = trimmed.trim_end_matches("/services/aigc/multimodal-generation/generation");
+        let normalized = format!("{prefix}/services/audio/tts/SpeechSynthesizer");
+        parse_http_url(&normalized)?;
+        return Ok(normalized);
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn resolve_qianwen_voice_source(
     root: &Path,
-    settings: &AudioSettings,
     document: &str,
     voice_ref: &str,
-) -> Result<String> {
+    max_bytes: usize,
+) -> Result<QianwenVoiceSource> {
     let trimmed = voice_ref.trim();
     if trimmed.is_empty() {
         return Err(AppError::new("input", "角色没有绑定音色参考"));
     }
 
-    let (audio_payload, source_hash) = if trimmed.starts_with("http://")
+    if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
         || trimmed.starts_with("oss://")
     {
-        (trimmed.to_owned(), sha256_hex(trimmed.as_bytes()))
-    } else if let Ok(media) = storage::resolve_media(root, document, trimmed) {
+        return Ok(QianwenVoiceSource::Url(trimmed.to_owned()));
+    }
+    if let Ok(media) = storage::resolve_media(root, document, trimmed) {
         if let Some(path_str) = media.path {
             let path = Path::new(&path_str);
             let mime = match path
@@ -657,25 +683,45 @@ async fn resolve_qianwen_voice(
                 }
             };
             let bytes = fs::read(path)?;
-            if bytes.len() > 15 * 1024 * 1024 {
-                return Err(AppError::new("media", "千问参考音频不能超过 15 MB"));
+            if bytes.len() > max_bytes {
+                return Err(AppError::new(
+                    "media",
+                    format!("千问参考音频不能超过 {} MB", max_bytes / (1024 * 1024)),
+                ));
             }
             let hash = sha256_hex(&bytes);
-            (
-                format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
+            return Ok(QianwenVoiceSource::DataUri {
+                data_uri: format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
                 hash,
-            )
-        } else if looks_like_audio_path(trimmed) {
-            return Err(AppError::new("media", format!("音色参考不存在：{trimmed}")));
-        } else {
-            return Ok(trimmed.to_owned());
+            });
         }
-    } else if looks_like_audio_path(trimmed) {
+        if looks_like_audio_path(trimmed) {
+            return Err(AppError::new("media", format!("音色参考不存在：{trimmed}")));
+        }
+        return Ok(QianwenVoiceSource::VoiceId(trimmed.to_owned()));
+    }
+    if looks_like_audio_path(trimmed) {
         return Err(AppError::new("media", format!("音色参考不存在：{trimmed}")));
-    } else {
-        // Direct Qianwen system voice name or previously enrolled voice_id (e.g. longanhuan_v3.1 / Cherry)
-        return Ok(trimmed.to_owned());
-    };
+    }
+    // Direct Qianwen system voice name or previously enrolled voice_id (e.g. longanlingxin_v3.1)
+    Ok(QianwenVoiceSource::VoiceId(trimmed.to_owned()))
+}
+
+async fn resolve_qianwen_voice(
+    root: &Path,
+    settings: &AudioSettings,
+    document: &str,
+    voice_ref: &str,
+) -> Result<String> {
+    let (audio_payload, source_hash) =
+        match resolve_qianwen_voice_source(root, document, voice_ref, 15 * 1024 * 1024)? {
+            QianwenVoiceSource::Url(url) => {
+                let hash = sha256_hex(url.as_bytes());
+                (url, hash)
+            }
+            QianwenVoiceSource::DataUri { data_uri, hash } => (data_uri, hash),
+            QianwenVoiceSource::VoiceId(voice_id) => return Ok(voice_id),
+        };
 
     let target_model = settings.model.trim();
     let customization_url = qianwen_customization_url(&settings.submit_url)?;
@@ -697,11 +743,11 @@ async fn resolve_qianwen_voice(
 
     let prefix = format!("dc{}", &cache_key[..8]);
     let create_body = json!({
-        "model": "voice-enrollment",
+        "model": "qwen-voice-enrollment",
         "input": {
-            "action": "create_voice",
+            "action": "create",
             "target_model": target_model,
-            "prefix": prefix,
+            "preferred_name": prefix,
             "audio": audio_payload,
             "language_hints": ["zh"]
         }
@@ -736,10 +782,10 @@ async fn resolve_qianwen_voice(
     if initial_status != "OK" {
         for _ in 0..20 {
             let query_body = json!({
-                "model": "voice-enrollment",
+                "model": "qwen-voice-enrollment",
                 "input": {
-                    "action": "query_voice",
-                    "voice_id": voice_id
+                    "action": "query",
+                    "voice": voice_id
                 }
             });
             let query_res = http
@@ -789,28 +835,69 @@ async fn submit_qianwen(
     if model.is_empty() {
         return Err(AppError::new(
             "config",
-            "请先在音频 API 设置中填写千问音频模型名称（如 qwen-audio-3.1-tts-flash）",
+            "请先在音频 API 设置中填写千问音频模型名称（如 qwen-audio-3.1-tts-next 或 qwen-audio-3.1-tts-plus）",
         ));
     }
-    parse_http_url(&settings.submit_url)?;
-    let voice_id = resolve_qianwen_voice(root, settings, &input.document, &input.voice_ref).await?;
-    let body = json!({
-        "model": model,
-        "input": {
-            "text": input.text,
-            "voice": voice_id,
-            "language_type": "Auto"
-        },
-        "parameters": {
-            "format": "wav",
-            "sample_rate": 24000
+    let submit_url = qianwen_tts_submit_url(&settings.submit_url, model)?;
+    let http = client(settings)?;
+    let (body, resolve_oss) = if is_qianwen_tts_next(model) {
+        let mut references = Vec::new();
+        let mut oss = false;
+        if !input.voice_ref.trim().is_empty() {
+            match resolve_qianwen_voice_source(root, &input.document, &input.voice_ref, 10 * 1024 * 1024)? {
+                QianwenVoiceSource::Url(url) => {
+                    oss = url.starts_with("oss://");
+                    references.push(json!({ "audio_url": url }));
+                }
+                QianwenVoiceSource::DataUri { data_uri, .. } => {
+                    references.push(json!({ "audio_data": data_uri }));
+                }
+                QianwenVoiceSource::VoiceId(_) => {}
+            }
         }
-    });
+        let raw_text = input.text.trim();
+        let text_prompt = if raw_text.contains("@voice1") || references.is_empty() {
+            raw_text.to_owned()
+        } else {
+            format!("安静无背景音，@voice1清晰自然地说道：“{raw_text}”")
+        };
+        let mut input_obj = json!({
+            "text_prompt": text_prompt,
+            "format": "wav",
+            "sample_rate": 48000,
+            "channels": 1
+        });
+        if !references.is_empty() {
+            input_obj["references"] = Value::Array(references);
+        }
+        (
+            json!({
+                "model": model,
+                "input": input_obj
+            }),
+            oss,
+        )
+    } else {
+        let voice_id = resolve_qianwen_voice(root, settings, &input.document, &input.voice_ref).await?;
+        (
+            json!({
+                "model": model,
+                "input": {
+                    "text": input.text,
+                    "voice": voice_id,
+                    "format": "wav",
+                    "sample_rate": 48000
+                }
+            }),
+            false,
+        )
+    };
+    let mut req = http.post(&submit_url).json(&body);
+    if resolve_oss {
+        req = req.header("X-DashScope-OssResourceResolve", "enable");
+    }
     let value = qianwen_envelope(
-        client(settings)?
-            .post(settings.submit_url.trim())
-            .json(&body)
-            .send()
+        req.send()
             .await
             .map_err(|e| AppError::new("network", e.to_string()))?,
     )
@@ -1271,8 +1358,8 @@ mod tests {
                 .contains("authorization: bearer sk-sp-test"));
             let create_body: Value =
                 serde_json::from_str(create_req.split_once("\r\n\r\n").unwrap().1).unwrap();
-            assert_eq!(create_body["model"], "voice-enrollment");
-            assert_eq!(create_body["input"]["action"], "create_voice");
+            assert_eq!(create_body["model"], "qwen-voice-enrollment");
+            assert_eq!(create_body["input"]["action"], "create");
             assert_eq!(create_body["input"]["target_model"], "qwen-audio-3.1-tts-flash");
             assert!(create_body["input"]["audio"]
                 .as_str()
@@ -1284,15 +1371,15 @@ mod tests {
                 br#"{"request_id":"req-enroll","output":{"voice_id":"qwen-audio-3.1-tts-flash-dc123456-abc","status":"DEPLOYING"}}"#,
             );
 
-            // 2. Voice enrollment query_voice -> OK
+            // 2. Voice enrollment query -> OK
             let (mut query_stream, _) = listener.accept().unwrap();
             let query_req = request(&mut query_stream);
             assert!(query_req.starts_with("POST /api/v1/services/audio/tts/customization "));
             let query_body: Value =
                 serde_json::from_str(query_req.split_once("\r\n\r\n").unwrap().1).unwrap();
-            assert_eq!(query_body["input"]["action"], "query_voice");
+            assert_eq!(query_body["input"]["action"], "query");
             assert_eq!(
-                query_body["input"]["voice_id"],
+                query_body["input"]["voice"],
                 "qwen-audio-3.1-tts-flash-dc123456-abc"
             );
             respond(
@@ -1301,11 +1388,11 @@ mod tests {
                 br#"{"request_id":"req-query","output":{"voice_id":"qwen-audio-3.1-tts-flash-dc123456-abc","status":"OK"}}"#,
             );
 
-            // 3. First TTS synthesis -> returns OSS url
+            // 3. First TTS synthesis -> normalized to SpeechSynthesizer and returns OSS url
             let (mut tts_stream, _) = listener.accept().unwrap();
             let tts_req = request(&mut tts_stream);
             assert!(tts_req
-                .starts_with("POST /api/v1/services/aigc/multimodal-generation/generation "));
+                .starts_with("POST /api/v1/services/audio/tts/SpeechSynthesizer "));
             let tts_body: Value =
                 serde_json::from_str(tts_req.split_once("\r\n\r\n").unwrap().1).unwrap();
             assert_eq!(tts_body["model"], "qwen-audio-3.1-tts-flash");
@@ -1330,7 +1417,7 @@ mod tests {
             let (mut tts2_stream, _) = listener.accept().unwrap();
             let tts2_req = request(&mut tts2_stream);
             assert!(tts2_req
-                .starts_with("POST /api/v1/services/aigc/multimodal-generation/generation "));
+                .starts_with("POST /api/v1/services/audio/tts/SpeechSynthesizer "));
             let tts2_body: Value =
                 serde_json::from_str(tts2_req.split_once("\r\n\r\n").unwrap().1).unwrap();
             assert_eq!(
