@@ -302,9 +302,9 @@ pub struct GenerationPolicy {
     pub max_final_attempts: u32,
     #[serde(default = "default_max_episode_jobs")]
     pub max_episode_jobs: u32,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub require_script_approval: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub require_upscale_approval: bool,
 }
 
@@ -319,8 +319,8 @@ impl Default for GenerationPolicy {
             max_draft_attempts: default_max_draft_attempts(),
             max_final_attempts: default_max_final_attempts(),
             max_episode_jobs: default_max_episode_jobs(),
-            require_script_approval: true,
-            require_upscale_approval: true,
+            require_script_approval: false,
+            require_upscale_approval: false,
         }
     }
 }

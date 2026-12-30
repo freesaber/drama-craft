@@ -18,8 +18,8 @@ export const DEFAULT_GENERATION_POLICY: GenerationPolicy = {
   maxDraftAttempts: 3,
   maxFinalAttempts: 2,
   maxEpisodeJobs: 60,
-  requireScriptApproval: true,
-  requireUpscaleApproval: true,
+  requireScriptApproval: false,
+  requireUpscaleApproval: false,
 };
 
 export const PROJECT_VIDEO_MODELS: {
@@ -1460,11 +1460,11 @@ export function migrateGenerationPolicy(raw: unknown): GenerationPolicy {
     ),
     requireScriptApproval:
       data.requireScriptApproval === undefined
-        ? true
+        ? false
         : Boolean(data.requireScriptApproval),
     requireUpscaleApproval:
       data.requireUpscaleApproval === undefined
-        ? true
+        ? false
         : Boolean(data.requireUpscaleApproval),
   };
 }

@@ -1,7 +1,7 @@
 # {{PROJECT_NAME}} · 智能体创作与制片规范（DramaCraft v2）
 
-> 本文件供你在本机终端的智能体（如 Codex）直接打开本项目目录后使用。
-> 本项目**不锁定单一视频模型**；具体视频平台与模型由你在生成阶段读取 DramaCraft 全局配置与策略后自主选择。
+> 本文件供你在本机终端的智能体（如 Antigravity、Codex）直接打开本项目目录后使用。
+> 本项目**不锁定单一视频模型**；具体视频平台、模型与分辨率由你在对话中与用户确认后，读取 DramaCraft 全局配置并通过 `drama-craft-cli` 直接调用。
 > 所有平台 API Key 均保存在 DramaCraft 本机应用数据中，**严禁**要求用户输入明文密钥，也**严禁**将密钥写入项目文件、Markdown、JSON、SQLite 或日志。
 
 ## 一、项目目录结构
@@ -20,7 +20,7 @@
 └── episodes/
     └── 0001-殿前归信/        # 每集独立目录
         ├── 剧本.md           # 给人阅读与确认的分镜/提示词稿（干净自然 Markdown）
-        ├── manifest.json     # 机器状态真相源（审批门、分镜、模型决策、选中版本、批注）
+        ├── manifest.json     # 机器状态真相源（分镜、模型决策、选中版本、批注、成片）
         ├── 制作说明.md       # 可选：排戏笔记、语速核算、重试与自检记录
         ├── 素材/             # 本集专属首帧、分步临时图、一次性素材
         ├── 配音/             # 角色干声、音频切片、可选旁白定稿
@@ -33,7 +33,7 @@
 
 ---
 
-## 二、标准五阶段工作流（含两道硬审批门）
+## 二、标准五阶段工作流
 
 ### 阶段 1：立项自诊断与全剧定稿
 1. 完整通读 `./原始剧本/` 下的全部文件（故事设定、分集大纲、分集剧本等），不得只读局部。
@@ -46,9 +46,9 @@
    - **可拍性与对白容量**：将依赖心理描写的关键因果转为可见画面证据、可读文字或自然对白；依据分级语速（迟疑/沉重 3.3–3.6 字/秒、常规 4.0–4.3 字/秒、急促交锋 4.8–5.2 字/秒，另计换气停顿与 10%–15% 余量）预估每镜时长，切分易超时的超长独白。
 4. 直接写入定稿版 `剧本大纲.md` 与 `全剧人物与对白.md`（不在根目录新建多余诊断文档），并在回复中给出精简的《自动优化变更摘要》。
 
-### 阶段 2：单集排戏、拆镜与文稿落盘（→ 停在 Gate 1）
+### 阶段 2：单集排戏、拆镜与文稿落盘（对话确认后再生成）
 1. **先读实图再排戏**：通读 `剧本大纲.md`、`全剧人物与对白.md`、`assets.json` 与上一集 `剧本.md`；凡磁盘已有角色图、场景图、空间机位图或上一集相关首帧，先查看画面再排戏。
-2. **先查可用模型能力**：运行 `drama-craft-cli models list` 查看当前配置的平台（小云雀 / 千问 / AutoDL）、模型路由、支持分辨率、备注与确认门设置。需要编写某模型族提示词时，按需运行 `drama-craft-cli models guide <wan|seedance|h3>` 读取提示词卡片。
+2. **先查可用模型能力**：运行 `drama-craft-cli models list` 查看当前配置的平台（小云雀 / 千问 / AutoDL）、模型路由、支持分辨率与默认项。需要编写某模型族提示词时，按需运行 `drama-craft-cli models guide <wan|seedance|h3>` 读取提示词卡片。
 3. **初始化分集目录**：运行 `drama-craft-cli episode init 0001 殿前归信`。
 4. **按场排戏与拆镜**：
    - 一个 `S` 镜号（如 `S0001`）对应一条视频生成单元，允许在镜内完成多切镜与多回合对白。
@@ -63,7 +63,7 @@
    - `manifest.json` 写给程序与 CLI：逐镜登记 `id`、`title`、`summary`、`prompt`、`duration`、`preferredRoute`、`taskMode`、`firstFrame`、`imageRefs`、`audioRefs`（优先使用 `drama-craft-cli shot upsert` 或原子写合法 JSON）。
    - 排戏笔记、语速核算与复核清单写入 `episodes/<集>/制作说明.md`。
    - 同步更新根目录 `assets.json` 中本集新增的可复用资产（首帧、临时图与生成视频不入全剧索引）。
-6. **停在审批门 Gate 1**：汇报本集分镜摘要、推荐主力/兜底路由与预估低清调用次数，请用户在 DramaCraft 客户端的「审片台」点击 **「批准剧本」** 后再开始生成视频。
+6. **向用户确认**：在对话中汇报本集分镜摘要、推荐模型路由与分辨率建议，待用户确认后再进入生图或视频生成（无需在客户端点击额外审批按钮）。
 
 ### 阶段 3：素材与首帧生成顺序
 生成静态图片时严格遵守依赖顺序：
@@ -73,20 +73,18 @@
 4. 场景主图（依赖对应空间机位图）→ 保存到 `公共素材/场景/`；
 5. 本集各镜分步临时底图与最终首帧 → 保存到 `episodes/<集>/素材/`（如 `S0001_空景.png`、`S0001_首帧.png`）。
 
-### 阶段 4：低清视频试跑与抽帧自检（→ 停在 Gate 2）
-1. 确认 Gate 1 已批准：`drama-craft-cli episode status 0001`。
-2. 使用默认主力路由与低清档位提交（`--tier draft`）：
-   - CLI 会自动校验 Gate 1，并按所选模型已配置的分辨率与分镜画幅选取低清分辨率。
+### 阶段 4：视频生成与抽帧自检
+1. 按用户在对话中确认的模型路由与分辨率直接提交（可直接传 `--resolution` 如 `720p横(16:9)` / `480p横(16:9)`，也可配合 `--tier draft|final` 由模型配置自动选低清或高清档位）：
    - **不自动循环重试**：若单镜提交或生成失败，系统会将其状态标记为 `failed`，记录原因并汇报给用户，由用户复核后手动重试或给出修改意见。
-3. 使用 `drama-craft-cli video wait --episode 0001 --auto-frames` 异步等待批次完成；下载的视频自动落盘到 `episodes/0001-.../制作/`，关键帧联系表自动生成到 `episodes/0001-.../验收/`。
-4. 视觉复核联系表（或直接查看生成的视频）：
-   - 达标：更新镜头状态为 `draft_ready` 并记录选中草稿；
+2. 使用 `drama-craft-cli video wait --episode 0001 --auto-frames` 异步等待批次完成；下载的视频自动落盘到 `episodes/0001-.../制作/`，关键帧联系表自动生成到 `episodes/0001-.../验收/`。
+3. 视觉复核联系表（或直接查看生成的视频）：
+   - 达标：更新镜头状态为 `draft_ready` 或 `final_ready` 并记录选中版本；
    - 不达标或失败：简记问题与修改建议到 `制作说明.md`，汇总给用户确认后再重跑；
    - **始终尊重人类批注**：若用户在客户端填写了 `reviewNote` 或标记 `reviewStatus: "rejected"`，下一轮优先按批注修改。
-5. **停在审批门 Gate 2**：整集低清完成后向用户汇总各镜结果、失败镜头与待裁决镜头，请用户在 DramaCraft 点击 **「批准升高清」** 后再提交高清。
+4. 整集试跑完成后，在对话中向用户汇总各镜结果、失败镜头与待裁决镜头，确认是否直接成片或按需升高清重跑。
 
-### 阶段 5：高清生成、封面首帧、剪辑与合并交付
-1. 确认 Gate 2 已批准后，对低清通过的镜头执行 `--tier final`（沿用验证通过的路由与提示词，仅升级至高清档位），等待完成并抽帧复核。
+### 阶段 5：按需升高清、封面首帧、剪辑与合并交付
+1. 若本集先跑了低清草稿且用户确认升高清，对通过的镜头以目标高清分辨率（如 `--resolution 1080p横(16:9)` 或 `--tier final`）重新提交，等待完成并抽帧复核。
 2. 如需裁切入出点，调用 `drama-craft-cli video trim`；如需自行使用视频剪辑能力或脚本精剪，请将中间产物放进 `制作/`，成片输出为 `episodes/<集>/成片_YYYYMMDD-HHMMSS.mp4` 并在 `manifest.json` 的 `finals` 中登记。
 3. 调用 `drama-craft-cli video merge --episode 0001 --note "首版成片"` 自动按序拼接各镜 `selectedVideo`，输出成片并更新 `manifest.json`。
 4. **成片封面首帧（若项目存在 `公共素材/其他/封面垫图.png`）**：
@@ -122,9 +120,9 @@ drama-craft-cli shot upsert --episode 0001 --shot S0001 --title "殿前接信" -
 # 查看单镜历史生成记录
 drama-craft-cli shot history --episode 0001 --shot S0001
 
-# 提交视频生成（省略路由/分辨率/时长/素材时自动读取 manifest 与策略默认值）
-drama-craft-cli video submit --episode 0001 --shot S0001 --tier draft
-drama-craft-cli video submit --episode 0001 --shot S0001 --tier draft --route "<路由ID或名称>" --mode reference
+# 提交视频生成（可直接指定分辨率与路由，省略时读取 manifest 与默认模型配置）
+drama-craft-cli video submit --episode 0001 --shot S0001 --resolution "720p横(16:9)"
+drama-craft-cli video submit --episode 0001 --shot S0001 --route "<路由ID或名称>" --mode reference --resolution "1080p横(16:9)"
 
 # 等待本集进行中的任务完成、下载到 制作/ 并自动生成 验收/ 联系表
 drama-craft-cli video wait --episode 0001 --timeout 900 --interval 5 --auto-frames
@@ -134,7 +132,7 @@ drama-craft-cli video frames --episode 0001 --video "制作/0001_S0001_xxx.mp4" 
 drama-craft-cli video trim --episode 0001 --video "制作/0001_S0001_xxx.mp4" --start 0.2 --end 8.5
 drama-craft-cli video merge --episode 0001 --note "初版成片"
 
-# 生成与轮询角色配音（共用所属平台账号密钥；当前已实现 AutoDL indextts2-v1，产物下载到 配音/）
+# 生成与轮询角色配音（共用所属平台账号密钥；当前支持 AutoDL indextts2-v1 与千问音频，产物下载到 配音/）
 drama-craft-cli audio submit --episode 0001 --character "秦墨" --voice "配音/秦墨音色.wav" --text "封绳已经断了。"
 drama-craft-cli audio poll --task "<task_id>"
 ```

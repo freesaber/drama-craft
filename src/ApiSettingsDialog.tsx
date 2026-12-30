@@ -4,7 +4,6 @@ import { ui } from "./i18n";
 import type {
   ApiPlatformType,
   ApiProfile,
-  GenerationPolicy,
   GenerationSettings,
   PlatformAccount,
   ProjectVideoModel,
@@ -70,9 +69,6 @@ export function VideoApiDialog({
   const [modalityFilter, setModalityFilter] = useState<"all" | RouteModality>("all");
   const [pendingDefaultId, setPendingDefaultId] = useState<string | null>(null);
   const [pendingDefaultAudioId, setPendingDefaultAudioId] = useState<string | null>(null);
-  const [policyDraft, setPolicyDraft] = useState<GenerationPolicy>(
-    DEFAULT_GENERATION_POLICY,
-  );
   const [cliPath, setCliPath] = useState<string | null>(null);
   const [dataDir, setDataDir] = useState<string>("");
   const [routeTarget, setRouteTarget] =
@@ -98,7 +94,6 @@ export function VideoApiDialog({
         if (!alive) return;
         const migrated = migrateGenerationSettings(raw);
         setSettings(migrated);
-        setPolicyDraft(migrated.policy ?? DEFAULT_GENERATION_POLICY);
         if (migrated.providers.length === 0) setTab("providers");
       })
       .catch((reason) => {
@@ -149,7 +144,6 @@ export function VideoApiDialog({
           await api.setGenerationSettings(next, providerAuthorizations),
         );
         setSettings(saved);
-        setPolicyDraft(saved.policy ?? DEFAULT_GENERATION_POLICY);
         setPendingDefaultId(null);
         setPendingDefaultAudioId(null);
         setRouteTarget(null);
@@ -169,16 +163,13 @@ export function VideoApiDialog({
   const confirmDefault = async () => {
     if (!settings || disabled) return;
     const savedPolicy = settings.policy ?? DEFAULT_GENERATION_POLICY;
-    const guardrailsChanged =
-      policyDraft.requireScriptApproval !== savedPolicy.requireScriptApproval ||
-      policyDraft.requireUpscaleApproval !== savedPolicy.requireUpscaleApproval;
     const videoChanged =
       selectedDefaultId !== currentDefaultId ||
       (selectedDefaultId !== "" &&
         savedPolicy.primaryRouteId !== selectedDefaultId);
     const audioChanged = selectedDefaultAudioId !== currentDefaultAudioId;
 
-    if (!videoChanged && !audioChanged && !guardrailsChanged) {
+    if (!videoChanged && !audioChanged) {
       onClose();
       return;
     }
@@ -187,7 +178,7 @@ export function VideoApiDialog({
         ...settings,
         activeProfileId: selectedDefaultId,
         policy: {
-          ...policyDraft,
+          ...savedPolicy,
           primaryRouteId: selectedDefaultId,
           defaultAudioRouteId: selectedDefaultAudioId,
         },
@@ -590,36 +581,6 @@ export function VideoApiDialog({
               )}
               <div className="cli-info-box guardrails-box">
                 <div className="guardrails-body">
-                  <div className="api-editor-toggles">
-                    <label className="checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={policyDraft.requireScriptApproval}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          setPolicyDraft({
-                            ...policyDraft,
-                            requireScriptApproval: event.target.checked,
-                          })
-                        }
-                      />
-                      自动生成视频前，需先确认剧本
-                    </label>
-                    <label className="checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={policyDraft.requireUpscaleApproval}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          setPolicyDraft({
-                            ...policyDraft,
-                            requireUpscaleApproval: event.target.checked,
-                          })
-                        }
-                      />
-                      自动生成高清前，需先确认低清效果
-                    </label>
-                  </div>
                   <div className="cli-info-body">
                     <div className="cli-info-row">
                       <span>命令行工具：</span>
@@ -945,7 +906,7 @@ export function VideoApiDialog({
               activeProfileId: nextActiveProfileId,
               activeProfileIds: nextActiveIds,
               policy: {
-                ...policyDraft,
+                ...(settings.policy ?? DEFAULT_GENERATION_POLICY),
                 primaryRouteId: nextActiveProfileId,
               },
             });
@@ -1014,7 +975,7 @@ export function VideoApiDialog({
                     activeProfileId: nextActiveProfileId,
                     activeProfileIds: nextActiveIds,
                     policy: {
-                      ...policyDraft,
+                      ...(settings.policy ?? DEFAULT_GENERATION_POLICY),
                       primaryRouteId: nextActiveProfileId,
                     },
                   });

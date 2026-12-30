@@ -1,6 +1,6 @@
 [package]
 name = "drama-craft"
-version = "0.2.0"
+version = "0.2.1"
 description = "Agent-first local short-drama studio"
 edition = "2021"
 default-run = "drama-craft"

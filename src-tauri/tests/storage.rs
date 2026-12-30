@@ -1,4 +1,4 @@
-use drama_craft_lib::{episodes, prefs, settings, storage};
+use drama_craft_lib::{prefs, settings, storage};
 use std::{collections::HashMap, fs, process::Command};
 use tempfile::tempdir;
 
@@ -22,8 +22,8 @@ fn creates_v2_project_without_locked_model_and_enforces_hash_save() {
 
     let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
     assert!(agents.contains("drama-craft-cli"));
-    assert!(agents.contains("Gate 1"));
-    assert!(agents.contains("Gate 2"));
+    assert!(!agents.contains("Gate 1"));
+    assert!(!agents.contains("Gate 2"));
 
     // Hash precondition prevents silent overwrite
     let snap = storage::read_document(&root, "剧本大纲.md").unwrap();
@@ -38,7 +38,7 @@ fn creates_v2_project_without_locked_model_and_enforces_hash_save() {
 }
 
 #[test]
-fn cli_hides_api_keys_and_enforces_approval_gates() {
+fn cli_hides_api_keys_and_allows_direct_video_submit() {
     let workspace = tempdir().unwrap();
     let data_dir = tempdir().unwrap();
 
@@ -128,7 +128,7 @@ fn cli_hides_api_keys_and_enforces_approval_gates() {
         String::from_utf8_lossy(&init.stderr)
     );
 
-    // 3. video submit before Gate 1 approval must fail with approval_required
+    // 3. video submit is no longer blocked by approval gates; fails only on missing/unreachable route
     let submit = Command::new(cli)
         .args([
             "--data-dir",
@@ -143,17 +143,16 @@ fn cli_hides_api_keys_and_enforces_approval_gates() {
             "S0001",
             "--prompt",
             "秦墨步入王宫大殿",
-            "--tier",
-            "draft",
+            "--resolution",
+            "720p横(16:9)",
         ])
         .output()
         .unwrap();
     assert!(!submit.status.success());
     let stderr = String::from_utf8(submit.stderr).unwrap();
-    assert!(stderr.contains("approval_required"), "{stderr}");
+    assert!(!stderr.contains("approval_required"), "{stderr}");
 
-    // Approve Gate 1 and verify manual invalid tier rejected on CLI
-    episodes::set_approval(&root, "0001", "script", true, None).unwrap();
+    // Verify invalid tier is rejected on CLI
     let bad_tier = Command::new(cli)
         .args([
             "--data-dir",
@@ -167,7 +166,7 @@ fn cli_hides_api_keys_and_enforces_approval_gates() {
             "--shot",
             "S0001",
             "--tier",
-            "manual",
+            "invalid",
         ])
         .output()
         .unwrap();
@@ -270,7 +269,7 @@ fn audio_routes_share_platform_account_and_migrate_legacy_audio_tokens() {
         .unwrap();
     assert_eq!(
         qw_profile.submit_url,
-        "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation"
+        "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer"
     );
     let (qw_audio_settings, _) =
         prefs::resolve_audio_settings(&p, Some(&qw_audio_id), None).unwrap();
@@ -279,7 +278,7 @@ fn audio_routes_share_platform_account_and_migrate_legacy_audio_tokens() {
     assert_eq!(qw_audio_settings.authorization, "sk-ws-qw");
     assert_eq!(
         qw_audio_settings.submit_url,
-        "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation"
+        "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer"
     );
 
     // Video lookup rejects selecting an audio route.

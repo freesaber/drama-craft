@@ -746,26 +746,10 @@ pub fn check_submission_guardrails(
     root: &Path,
     selector: &str,
     _shot_id: &str,
-    tier: &str,
-    policy: &GenerationPolicy,
+    _tier: &str,
+    _policy: &GenerationPolicy,
 ) -> Result<()> {
-    let (dir_name, manifest) = read_manifest(root, selector)?;
-    let normalized_tier = tier.trim().to_ascii_lowercase();
-    if policy.require_script_approval && !manifest.approvals.script.approved {
-        return Err(AppError::new(
-            "approval_required",
-            format!("分集 {dir_name} 尚未通过 Gate 1（剧本确认），请先在 DramaCraft 客户端点击「批准剧本」"),
-        ));
-    }
-    if normalized_tier == "final"
-        && policy.require_upscale_approval
-        && !manifest.approvals.upscale.approved
-    {
-        return Err(AppError::new(
-            "approval_required",
-            format!("分集 {dir_name} 尚未通过 Gate 2（升高清确认），请先在 DramaCraft 客户端点击「批准升高清」"),
-        ));
-    }
+    let _ = read_manifest(root, selector)?;
     Ok(())
 }
 
@@ -1006,7 +990,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn initializes_episode_and_enforces_approval_gates() {
+    fn initializes_episode_and_allows_direct_submission() {
         let dir = tempdir().unwrap();
         let root = storage::create_project(dir.path(), "测试剧", None, None, None).unwrap();
         let detail = init_episode(&root, "1", "殿前归信").unwrap();
@@ -1016,19 +1000,7 @@ mod tests {
             assert!(root.join("episodes/0001-殿前归信").join(sub).is_dir());
         }
         let policy = GenerationPolicy::default();
-        // Gate 1 blocks draft
-        let err =
-            check_submission_guardrails(&root, "0001", "S0001", "draft", &policy).unwrap_err();
-        assert_eq!(err.code, "approval_required");
-
-        // Approve Gate 1 -> draft passes, final blocked by Gate 2
-        set_approval(&root, "0001", "script", true, Some("OK".into())).unwrap();
         check_submission_guardrails(&root, "0001", "S0001", "draft", &policy).unwrap();
-        let err2 = check_submission_guardrails(&root, "1", "S0001", "final", &policy).unwrap_err();
-        assert_eq!(err2.code, "approval_required");
-
-        // Approve Gate 2 -> final passes
-        set_approval(&root, "0001", "upscale", true, None).unwrap();
         check_submission_guardrails(&root, "0001-殿前归信", "S0001", "final", &policy).unwrap();
 
         // Failed generation marks shot as failed, and subsequent success restores draft_ready
