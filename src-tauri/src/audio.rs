@@ -6,7 +6,8 @@ use reqwest::{header, Client};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::Path};
+use sha2::{Digest, Sha256};
+use std::{fs, io::Write, path::Path, time::Duration};
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,9 +77,17 @@ impl Configuration {
 #[derive(Clone)]
 pub struct AudioSettings {
     pub profile_id: String,
+    pub platform_type: String,
+    pub model: String,
     pub submit_url: String,
     pub query_url: String,
     pub authorization: String,
+}
+
+impl AudioSettings {
+    pub fn is_qianwen(&self) -> bool {
+        self.platform_type.eq_ignore_ascii_case("qianwen")
+    }
 }
 
 #[derive(Clone)]
@@ -184,12 +193,32 @@ fn result_endpoint(settings: &AudioSettings, task_id: &str) -> Result<String> {
     Ok(value)
 }
 
+fn normalize_bearer(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+    {
+        trimmed.to_owned()
+    } else {
+        format!("Bearer {trimmed}")
+    }
+}
+
 fn client(settings: &AudioSettings) -> Result<Client> {
     let mut headers = header::HeaderMap::new();
-    if !settings.authorization.trim().is_empty() {
+    let auth = if settings.is_qianwen() {
+        normalize_bearer(&settings.authorization)
+    } else {
+        settings.authorization.trim().to_owned()
+    };
+    if !auth.is_empty() {
         headers.insert(
             header::AUTHORIZATION,
-            header::HeaderValue::from_str(settings.authorization.trim())
+            header::HeaderValue::from_str(&auth)
                 .map_err(|_| AppError::new("config", "Authorization 内容无效"))?,
         );
     }
@@ -198,6 +227,63 @@ fn client(settings: &AudioSettings) -> Result<Client> {
         .no_proxy()
         .build()
         .map_err(|e| AppError::new("network", e.to_string()))
+}
+
+fn plain_download_client() -> Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("network", e.to_string()))
+}
+
+async fn qianwen_envelope(response: reqwest::Response) -> Result<Value> {
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| AppError::new("network", e.to_string()))?;
+    let parsed: Option<Value> = serde_json::from_str(&text).ok();
+    if !status.is_success() {
+        if let Some(value) = parsed.as_ref() {
+            let code = value.get("code").and_then(Value::as_str).unwrap_or_default();
+            let message = value
+                .get("message")
+                .or_else(|| value.get("msg"))
+                .and_then(Value::as_str)
+                .unwrap_or(&text);
+            let detail = if code.is_empty() {
+                message.to_owned()
+            } else {
+                format!("{code}：{message}")
+            };
+            return Err(AppError::new(
+                "api",
+                format!("千问音频 API 返回 {status}：{detail}"),
+            ));
+        }
+        return Err(AppError::new(
+            "api",
+            format!("千问音频 API 返回 {status}：{text}"),
+        ));
+    }
+    let value = parsed
+        .ok_or_else(|| AppError::new("api", format!("千问音频 API 返回内容不是 JSON：{text}")))?;
+    let code = value
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !code.is_empty() && !code.eq_ignore_ascii_case("success") {
+        let message = value
+            .get("message")
+            .or_else(|| value.get("msg"))
+            .and_then(Value::as_str)
+            .unwrap_or(code);
+        return Err(AppError::new(
+            "api",
+            format!("千问音频 API 错误（{code}）：{message}"),
+        ));
+    }
+    Ok(value)
 }
 
 async fn envelope(response: reqwest::Response) -> Result<Value> {
@@ -274,6 +360,13 @@ fn ensure_table(root: &Path) -> Result<()> {
            submit_url TEXT NOT NULL,
            created_at TEXT NOT NULL,
            updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS qianwen_voice_enrollments (
+           cache_key TEXT PRIMARY KEY,
+           target_model TEXT NOT NULL,
+           customization_url TEXT NOT NULL,
+           voice_id TEXT NOT NULL,
+           created_at TEXT NOT NULL
          );",
         )
         .map_err(|e| AppError::new("database", e.to_string()))?;
@@ -362,15 +455,7 @@ fn request_body(text: &str, voice: &str, options: &AudioOptions) -> Value {
     })
 }
 
-async fn download(
-    root: &Path,
-    settings: &AudioSettings,
-    task_id: &str,
-    document: &str,
-    character_name: &str,
-    url: &str,
-    extension: &str,
-) -> Result<String> {
+fn audio_output_dir(root: &Path, document: &str) -> Result<(std::path::PathBuf, std::path::PathBuf, bool)> {
     let document_path = storage::document_path(root, document, true)?;
     let doc_parent = document_path
         .parent()
@@ -383,27 +468,17 @@ async fn download(
     } else {
         doc_parent.to_path_buf()
     };
-    let timestamp = Local::now().format("%Y%m%d-%H%M%S");
-    let base = audio_stem(&document_path, character_name, &timestamp.to_string());
-    let mut response = client(settings)?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AppError::new("network", e.to_string()))?;
-    if !response.status().is_success() {
-        return Err(AppError::new(
-            "download",
-            format!("音频下载失败：{}", response.status()),
-        ));
-    }
-    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| AppError::new("download", e.to_string()))?
-    {
-        temp.write_all(&chunk)?;
-    }
+    Ok((document_path, parent, in_episode))
+}
+
+fn persist_audio_temp(
+    mut temp: tempfile::NamedTempFile,
+    parent: &Path,
+    base: &str,
+    task_id: &str,
+    extension: &str,
+    in_episode: bool,
+) -> Result<String> {
     temp.as_file().sync_all()?;
     let suffix = &task_id[..8.min(task_id.len())];
     for collision in 0_u32.. {
@@ -429,6 +504,404 @@ async fn download(
     unreachable!()
 }
 
+fn save_audio_bytes(
+    root: &Path,
+    task_id: &str,
+    document: &str,
+    character_name: &str,
+    bytes: &[u8],
+    extension: &str,
+) -> Result<String> {
+    let (document_path, parent, in_episode) = audio_output_dir(root, document)?;
+    let timestamp = Local::now().format("%Y%m%d-%H%M%S");
+    let base = audio_stem(&document_path, character_name, &timestamp.to_string());
+    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
+    temp.write_all(bytes)?;
+    persist_audio_temp(temp, &parent, &base, task_id, extension, in_episode)
+}
+
+async fn download(
+    root: &Path,
+    settings: &AudioSettings,
+    task_id: &str,
+    document: &str,
+    character_name: &str,
+    url: &str,
+    extension: &str,
+) -> Result<String> {
+    let (document_path, parent, in_episode) = audio_output_dir(root, document)?;
+    let timestamp = Local::now().format("%Y%m%d-%H%M%S");
+    let base = audio_stem(&document_path, character_name, &timestamp.to_string());
+    let http = if settings.is_qianwen() {
+        plain_download_client()?
+    } else {
+        client(settings)?
+    };
+    let mut response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::new("network", e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::new(
+            "download",
+            format!("音频下载失败：{}", response.status()),
+        ));
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::new("download", e.to_string()))?
+    {
+        temp.write_all(&chunk)?;
+    }
+    persist_audio_temp(temp, &parent, &base, task_id, extension, in_episode)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn qianwen_customization_url(submit_url: &str) -> Result<String> {
+    let trimmed = submit_url.trim().trim_end_matches('/');
+    if let Some(prefix) = trimmed.split("/services/").next().filter(|s| *s != trimmed) {
+        let url = format!(
+            "{}/services/audio/tts/customization",
+            prefix.trim_end_matches('/')
+        );
+        parse_http_url(&url)?;
+        return Ok(url);
+    }
+    let parsed = parse_http_url(trimmed)?;
+    let url = format!(
+        "{}/api/v1/services/audio/tts/customization",
+        parsed.origin().ascii_serialization()
+    );
+    parse_http_url(&url)?;
+    Ok(url)
+}
+
+fn infer_audio_extension(url: &str, fallback: &str) -> &'static str {
+    let ext = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .path_segments()?
+                .next_back()
+                .and_then(|seg| seg.rsplit_once('.'))
+                .map(|(_, e)| e.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| fallback.to_ascii_lowercase());
+    match ext.as_str() {
+        "wav" => "wav",
+        "mp3" => "mp3",
+        "flac" => "flac",
+        "m4a" => "m4a",
+        "ogg" => "ogg",
+        _ => "wav",
+    }
+}
+
+fn looks_like_audio_path(reference: &str) -> bool {
+    let lower = reference.trim().to_ascii_lowercase();
+    lower.contains('/')
+        || lower.contains('\\')
+        || [".mp3", ".wav", ".flac", ".ogg", ".m4a"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+async fn resolve_qianwen_voice(
+    root: &Path,
+    settings: &AudioSettings,
+    document: &str,
+    voice_ref: &str,
+) -> Result<String> {
+    let trimmed = voice_ref.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new("input", "角色没有绑定音色参考"));
+    }
+
+    let (audio_payload, source_hash) = if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("oss://")
+    {
+        (trimmed.to_owned(), sha256_hex(trimmed.as_bytes()))
+    } else if let Ok(media) = storage::resolve_media(root, document, trimmed) {
+        if let Some(path_str) = media.path {
+            let path = Path::new(&path_str);
+            let mime = match path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "mp3" => "audio/mpeg",
+                "wav" => "audio/wav",
+                "flac" => "audio/flac",
+                "ogg" => "audio/ogg",
+                "m4a" => "audio/mp4",
+                _ => {
+                    return Err(AppError::new(
+                        "media",
+                        "音色参考须为 mp3、wav、flac、ogg 或 m4a",
+                    ))
+                }
+            };
+            let bytes = fs::read(path)?;
+            if bytes.len() > 15 * 1024 * 1024 {
+                return Err(AppError::new("media", "千问参考音频不能超过 15 MB"));
+            }
+            let hash = sha256_hex(&bytes);
+            (
+                format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
+                hash,
+            )
+        } else if looks_like_audio_path(trimmed) {
+            return Err(AppError::new("media", format!("音色参考不存在：{trimmed}")));
+        } else {
+            return Ok(trimmed.to_owned());
+        }
+    } else if looks_like_audio_path(trimmed) {
+        return Err(AppError::new("media", format!("音色参考不存在：{trimmed}")));
+    } else {
+        // Direct Qianwen system voice name or previously enrolled voice_id (e.g. longanhuan_v3.1 / Cherry)
+        return Ok(trimmed.to_owned());
+    };
+
+    let target_model = settings.model.trim();
+    let customization_url = qianwen_customization_url(&settings.submit_url)?;
+    let cache_key = sha256_hex(format!("{customization_url}|{target_model}|{source_hash}").as_bytes());
+    ensure_table(root)?;
+    if let Some(cached) = generation::open_database(root)?
+        .query_row(
+            "SELECT voice_id FROM qianwen_voice_enrollments WHERE cache_key = ?1",
+            [&cache_key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| AppError::new("database", e.to_string()))?
+    {
+        if !cached.trim().is_empty() {
+            return Ok(cached);
+        }
+    }
+
+    let prefix = format!("dc{}", &cache_key[..8]);
+    let create_body = json!({
+        "model": "voice-enrollment",
+        "input": {
+            "action": "create_voice",
+            "target_model": target_model,
+            "prefix": prefix,
+            "audio": audio_payload,
+            "language_hints": ["zh"]
+        }
+    });
+    let http = client(settings)?;
+    let mut create_req = http.post(&customization_url).json(&create_body);
+    if audio_payload.starts_with("oss://") {
+        create_req = create_req.header("X-DashScope-OssResourceResolve", "enable");
+    }
+    let create_val = qianwen_envelope(
+        create_req
+            .send()
+            .await
+            .map_err(|e| AppError::new("network", e.to_string()))?,
+    )
+    .await?;
+    let output = create_val.get("output").unwrap_or(&create_val);
+    let voice_id = output
+        .get("voice_id")
+        .or_else(|| output.get("voice"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::new("api", "千问声音复刻成功，但返回内容缺少 voice_id"))?
+        .to_owned();
+
+    let initial_status = output
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if initial_status != "OK" {
+        for _ in 0..20 {
+            let query_body = json!({
+                "model": "voice-enrollment",
+                "input": {
+                    "action": "query_voice",
+                    "voice_id": voice_id
+                }
+            });
+            let query_res = http
+                .post(&customization_url)
+                .json(&query_body)
+                .send()
+                .await
+                .map_err(|e| AppError::new("network", e.to_string()))?;
+            let Ok(query_val) = qianwen_envelope(query_res).await else {
+                break;
+            };
+            let q_out = query_val.get("output").unwrap_or(&query_val);
+            let status = q_out
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("OK")
+                .to_ascii_uppercase();
+            if status == "OK" {
+                break;
+            }
+            if matches!(status.as_str(), "UNDEPLOYED" | "FAILED" | "ERROR") {
+                return Err(AppError::new(
+                    "api",
+                    format!("千问声音复刻失败（状态：{status}）"),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+    }
+
+    let stamp = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
+    generation::open_database(root)?
+        .execute(
+            "INSERT OR REPLACE INTO qianwen_voice_enrollments (cache_key, target_model, customization_url, voice_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![cache_key, target_model, customization_url, voice_id, stamp],
+        )
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    Ok(voice_id)
+}
+
+async fn submit_qianwen(
+    root: &Path,
+    settings: &AudioSettings,
+    input: AudioInput,
+) -> Result<AudioRecord> {
+    let model = settings.model.trim();
+    if model.is_empty() {
+        return Err(AppError::new(
+            "config",
+            "请先在音频 API 设置中填写千问音频模型名称（如 qwen-audio-3.1-tts-flash）",
+        ));
+    }
+    parse_http_url(&settings.submit_url)?;
+    let voice_id = resolve_qianwen_voice(root, settings, &input.document, &input.voice_ref).await?;
+    let body = json!({
+        "model": model,
+        "input": {
+            "text": input.text,
+            "voice": voice_id,
+            "language_type": "Auto"
+        },
+        "parameters": {
+            "format": "wav",
+            "sample_rate": 24000
+        }
+    });
+    let value = qianwen_envelope(
+        client(settings)?
+            .post(settings.submit_url.trim())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AppError::new("network", e.to_string()))?,
+    )
+    .await?;
+    let output = value.get("output").unwrap_or(&value);
+    let task_id = value
+        .get("request_id")
+        .or_else(|| output.get("task_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    let audio_obj = output.get("audio");
+    let remote_url = audio_obj
+        .and_then(|a| a.get("url"))
+        .or_else(|| output.get("audio_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let inline_data = audio_obj
+        .and_then(|a| a.get("data"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (local_file, status, error) = if let Some(url) = remote_url.as_deref() {
+        let ext = infer_audio_extension(url, "wav");
+        match download(
+            root,
+            settings,
+            &task_id,
+            &input.document,
+            &input.character_name,
+            url,
+            ext,
+        )
+        .await
+        {
+            Ok(file) => (Some(file), "completed", None),
+            Err(reason) => (None, "download_failed", Some(reason.message)),
+        }
+    } else if let Some(b64) = inline_data {
+        let payload = b64
+            .split_once("base64,")
+            .map(|(_, rest)| rest)
+            .unwrap_or(b64);
+        let bytes = STANDARD
+            .decode(payload)
+            .map_err(|e| AppError::new("api", format!("千问返回的 Base64 音频解码失败：{e}")))?;
+        let file = save_audio_bytes(
+            root,
+            &task_id,
+            &input.document,
+            &input.character_name,
+            &bytes,
+            "wav",
+        )?;
+        (Some(file), "completed", None)
+    } else {
+        return Err(AppError::new(
+            "api",
+            "千问音频 API 返回成功，但结果中缺少 output.audio.url 或 output.audio.data",
+        ));
+    };
+
+    ensure_table(root)?;
+    let stamp = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
+    generation::open_database(root)?
+        .execute(
+            "INSERT OR REPLACE INTO audio_generations (task_id, document, character_id, character_name, status, remote_url, local_file, error, profile_id, submit_url, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+            params![
+                task_id,
+                input.document,
+                input.character_id,
+                input.character_name,
+                status,
+                remote_url,
+                local_file,
+                error,
+                settings.profile_id,
+                settings.submit_url,
+                stamp
+            ],
+        )
+        .map_err(|e| AppError::new("database", e.to_string()))?;
+    get(root, &task_id)
+}
+
 pub async fn submit(
     root: &Path,
     settings: &AudioSettings,
@@ -439,6 +912,9 @@ pub async fn submit(
     }
     if input.voice_ref.trim().is_empty() {
         return Err(AppError::new("input", "角色没有绑定音色参考"));
+    }
+    if settings.is_qianwen() {
+        return submit_qianwen(root, settings, input).await;
     }
     input.options.validate()?;
     parse_http_url(&settings.submit_url)?;
@@ -488,14 +964,46 @@ pub async fn poll(root: &Path, settings: &AudioSettings, task_id: &str) -> Resul
         return Ok(existing);
     }
     let connection = generation::open_database(root)?;
-    let (document, character_name): (String, String) = connection
+    let (document, character_name, saved_remote_url): (String, String, Option<String>) = connection
         .query_row(
-            "SELECT document, character_name FROM audio_generations WHERE task_id = ?1",
+            "SELECT document, character_name, remote_url FROM audio_generations WHERE task_id = ?1",
             [task_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|e| AppError::new("database", e.to_string()))?;
     drop(connection);
+    if settings.is_qianwen() {
+        if let Some(url) = saved_remote_url.as_deref() {
+            let ext = infer_audio_extension(url, "wav");
+            let (local_file, stored_status, error) = match download(
+                root,
+                settings,
+                task_id,
+                &document,
+                &character_name,
+                url,
+                ext,
+            )
+            .await
+            {
+                Ok(file) => (Some(file), "completed", None),
+                Err(reason) => (None, "download_failed", Some(reason.message)),
+            };
+            generation::open_database(root)?
+                .execute(
+                    "UPDATE audio_generations SET status = ?2, local_file = ?3, error = ?4, updated_at = ?5 WHERE task_id = ?1",
+                    params![
+                        task_id,
+                        stored_status,
+                        local_file,
+                        error,
+                        Local::now().to_rfc3339_opts(SecondsFormat::Secs, false)
+                    ],
+                )
+                .map_err(|e| AppError::new("database", e.to_string()))?;
+        }
+        return get(root, task_id);
+    }
     let value = envelope(
         client(settings)?
             .get(result_endpoint(settings, task_id)?)
@@ -720,6 +1228,8 @@ mod tests {
         fs::write(root.join("秦墨.wav"), b"voice").unwrap();
         let settings = AudioSettings {
             profile_id: "fixture".into(),
+            platform_type: "autodl".into(),
+            model: String::new(),
             submit_url: format!("http://{address}/submit"),
             query_url: format!("http://{address}/result/{{task_id}}"),
             authorization: "Token audio".into(),
@@ -744,6 +1254,147 @@ mod tests {
         assert!(file.starts_with("0002_秦墨_"), "{file}");
         assert!(file.ends_with(".wav"), "{file}");
         assert_eq!(fs::read(root.join(file)).unwrap(), b"synthetic-wav");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn qianwen_tts_enrolls_caches_voice_and_downloads_without_auth() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // 1. Voice enrollment create_voice
+            let (mut create_stream, _) = listener.accept().unwrap();
+            let create_req = request(&mut create_stream);
+            assert!(create_req.starts_with("POST /api/v1/services/audio/tts/customization "));
+            assert!(create_req
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-sp-test"));
+            let create_body: Value =
+                serde_json::from_str(create_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(create_body["model"], "voice-enrollment");
+            assert_eq!(create_body["input"]["action"], "create_voice");
+            assert_eq!(create_body["input"]["target_model"], "qwen-audio-3.1-tts-flash");
+            assert!(create_body["input"]["audio"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:audio/mpeg;base64,"));
+            respond(
+                &mut create_stream,
+                "application/json",
+                br#"{"request_id":"req-enroll","output":{"voice_id":"qwen-audio-3.1-tts-flash-dc123456-abc","status":"DEPLOYING"}}"#,
+            );
+
+            // 2. Voice enrollment query_voice -> OK
+            let (mut query_stream, _) = listener.accept().unwrap();
+            let query_req = request(&mut query_stream);
+            assert!(query_req.starts_with("POST /api/v1/services/audio/tts/customization "));
+            let query_body: Value =
+                serde_json::from_str(query_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(query_body["input"]["action"], "query_voice");
+            assert_eq!(
+                query_body["input"]["voice_id"],
+                "qwen-audio-3.1-tts-flash-dc123456-abc"
+            );
+            respond(
+                &mut query_stream,
+                "application/json",
+                br#"{"request_id":"req-query","output":{"voice_id":"qwen-audio-3.1-tts-flash-dc123456-abc","status":"OK"}}"#,
+            );
+
+            // 3. First TTS synthesis -> returns OSS url
+            let (mut tts_stream, _) = listener.accept().unwrap();
+            let tts_req = request(&mut tts_stream);
+            assert!(tts_req
+                .starts_with("POST /api/v1/services/aigc/multimodal-generation/generation "));
+            let tts_body: Value =
+                serde_json::from_str(tts_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(tts_body["model"], "qwen-audio-3.1-tts-flash");
+            assert_eq!(tts_body["input"]["text"], "古文卑鄙不是品行坏。");
+            assert_eq!(
+                tts_body["input"]["voice"],
+                "qwen-audio-3.1-tts-flash-dc123456-abc"
+            );
+            let tts_resp = format!(
+                "{{\"request_id\":\"req-tts-1\",\"output\":{{\"finish_reason\":\"stop\",\"audio\":{{\"url\":\"http://{address}/oss/suhe.wav\"}}}}}}"
+            );
+            respond(&mut tts_stream, "application/json", tts_resp.as_bytes());
+
+            // 4. Download audio WITHOUT Authorization header
+            let (mut dl_stream, _) = listener.accept().unwrap();
+            let dl_req = request(&mut dl_stream);
+            assert!(dl_req.starts_with("GET /oss/suhe.wav "));
+            assert!(!dl_req.to_ascii_lowercase().contains("authorization:"));
+            respond(&mut dl_stream, "audio/wav", b"RIFF-qianwen-wav");
+
+            // 5. Second TTS synthesis reuses cached voice_id (NO re-enrollment) and returns inline base64
+            let (mut tts2_stream, _) = listener.accept().unwrap();
+            let tts2_req = request(&mut tts2_stream);
+            assert!(tts2_req
+                .starts_with("POST /api/v1/services/aigc/multimodal-generation/generation "));
+            let tts2_body: Value =
+                serde_json::from_str(tts2_req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                tts2_body["input"]["voice"],
+                "qwen-audio-3.1-tts-flash-dc123456-abc"
+            );
+            let b64 = STANDARD.encode(b"RIFF-inline-wav");
+            let tts2_resp = format!(
+                "{{\"request_id\":\"req-tts-2\",\"output\":{{\"finish_reason\":\"stop\",\"audio\":{{\"data\":\"{b64}\"}}}}}}"
+            );
+            respond(&mut tts2_stream, "application/json", tts2_resp.as_bytes());
+        });
+
+        let project = tempfile::tempdir().unwrap();
+        let root = storage::canonical_directory(project.path()).unwrap();
+        storage::create_document(&root, "05 测试.md", "# 测试\n").unwrap();
+        fs::write(root.join("苏禾.mp3"), b"fake-mp3-voice").unwrap();
+        let settings = AudioSettings {
+            profile_id: "qw-audio".into(),
+            platform_type: "qianwen".into(),
+            model: "qwen-audio-3.1-tts-flash".into(),
+            submit_url: format!(
+                "http://{address}/api/v1/services/aigc/multimodal-generation/generation"
+            ),
+            query_url: String::new(),
+            authorization: "sk-sp-test".into(),
+        };
+
+        let first = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            AudioInput {
+                document: "05 测试.md".into(),
+                character_id: "C002".into(),
+                character_name: "苏禾".into(),
+                text: "古文卑鄙不是品行坏。".into(),
+                voice_ref: "苏禾.mp3".into(),
+                options: AudioOptions::default(),
+            },
+        ))
+        .unwrap();
+        assert_eq!(first.task_id, "req-tts-1");
+        assert_eq!(first.status, "completed");
+        let file1 = first.local_file.unwrap();
+        assert_eq!(fs::read(root.join(file1)).unwrap(), b"RIFF-qianwen-wav");
+
+        let second = tauri::async_runtime::block_on(submit(
+            &root,
+            &settings,
+            AudioInput {
+                document: "05 测试.md".into(),
+                character_id: "C002".into(),
+                character_name: "苏禾".into(),
+                text: "第二句复用缓存音色。".into(),
+                voice_ref: "苏禾.mp3".into(),
+                options: AudioOptions::default(),
+            },
+        ))
+        .unwrap();
+        assert_eq!(second.task_id, "req-tts-2");
+        assert_eq!(second.status, "completed");
+        let file2 = second.local_file.unwrap();
+        assert_eq!(fs::read(root.join(file2)).unwrap(), b"RIFF-inline-wav");
+
         server.join().unwrap();
     }
 }

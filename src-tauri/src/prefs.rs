@@ -430,24 +430,43 @@ pub fn resolve_audio_settings(
             .ok_or_else(|| {
                 AppError::new(
                     "config",
-                    "请先在「平台与模型设置」中添加音频模型路由（如 AutoDL indextts2-v1）",
+                    "请先在「平台与模型设置」中添加音频模型路由（如 AutoDL indextts2-v1 或千问 qwen-audio-3.1-tts-flash）",
                 )
             })?
     };
-    if !profile.platform_type.eq_ignore_ascii_case("autodl") {
+    if !matches!(
+        profile.platform_type.to_ascii_lowercase().as_str(),
+        "autodl" | "qianwen"
+    ) {
         return Err(AppError::new(
             "unsupported",
             format!(
-                "当前音频生成仅已实现 AutoDL 协议（如 indextts2-v1）；{} 音频模型「{}」已共享平台密钥，但具体 TTS 接口协议尚未对接",
+                "当前音频生成支持 AutoDL 与千问 AI 平台；{} 音频模型「{}」暂不支持直接生成",
                 settings::platform_label(&profile.platform_type),
                 profile.model
             ),
         ));
     }
+    let submit_url = if profile.submit_url.trim().is_empty()
+        && profile.platform_type.eq_ignore_ascii_case("qianwen")
+    {
+        let base = config
+            .providers
+            .iter()
+            .find(|p| p.id == profile.provider_id)
+            .map(|p| p.base_url.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://maas.qianwenaiapi.com/api/v1");
+        format!("{base}/services/aigc/multimodal-generation/generation")
+    } else {
+        profile.submit_url.clone()
+    };
     Ok((
         audio::AudioSettings {
             profile_id: profile.id.clone(),
-            submit_url: profile.submit_url.clone(),
+            platform_type: profile.platform_type.clone(),
+            model: profile.model.clone(),
+            submit_url,
             query_url: profile.query_url.clone(),
             authorization: provider_tokens
                 .get(&profile.provider_id)
@@ -607,8 +626,11 @@ pub fn model_catalog(
             } else {
                 "available".into()
             };
-            let executable =
-                profile.is_video() || profile.platform_type.eq_ignore_ascii_case("autodl");
+            let executable = profile.is_video()
+                || matches!(
+                    profile.platform_type.to_ascii_lowercase().as_str(),
+                    "autodl" | "qianwen"
+                );
             CatalogRoute {
                 id: profile.id.clone(),
                 name: profile.name.clone(),

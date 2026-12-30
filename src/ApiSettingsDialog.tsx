@@ -484,7 +484,9 @@ export function VideoApiDialog({
                       {visibleRoutes.map((profile) => {
                         const isAudio = profile.modality === "audio";
                         const pendingAudioProtocol =
-                          isAudio && profile.type !== "autodl";
+                          isAudio &&
+                          profile.type !== "autodl" &&
+                          profile.type !== "qianwen";
                         return (
                           <tr key={profile.id}>
                             <td>
@@ -1658,7 +1660,7 @@ function ModelRouteEditor({
                 {isQianwen &&
                   QIANWEN_AUDIO_OPTIONS.map((model) => (
                     <option key={model} value={model}>
-                      {model}（暂不支持直接生成）
+                      {model}
                     </option>
                   ))}
               </select>
@@ -1815,9 +1817,14 @@ function ModelRouteEditor({
             )}
           </div>
 
-          {isAudio && (isQianwen || isXiaoyunque) && (
+          {isAudio && isQianwen && (
             <small className="api-form-hint">
-              当前支持直接生成 AutoDL 配音模型；千问与小云雀的音频模型可先保存，暂不支持直接生成。
+              共用千问平台 API Key，支持直接使用系统音色名，或传入本地角色音色音频自动复刻并合成配音。
+            </small>
+          )}
+          {isAudio && isXiaoyunque && (
+            <small className="api-form-hint">
+              当前支持直接生成 AutoDL 与千问配音模型；小云雀音频模型可先保存，暂不支持直接生成。
             </small>
           )}
 

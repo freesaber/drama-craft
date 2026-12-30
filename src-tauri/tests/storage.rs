@@ -261,12 +261,26 @@ fn audio_routes_share_platform_account_and_migrate_legacy_audio_tokens() {
     let (audio_settings, _) = prefs::resolve_audio_settings(&p, None, None).unwrap();
     assert_eq!(audio_settings.authorization, "Token autodl-shared");
 
-    // Qianwen audio route shares the key and normalizes cleanly, but reports unsupported protocol honestly.
-    assert!(cfg.normalize().is_ok());
-    let err = prefs::resolve_audio_settings(&p, Some(&qw_audio_id), None)
-        .err()
+    // Qianwen audio route shares the key, normalizes cleanly, and resolves directly for TTS synthesis.
+    let normalized = cfg.normalize().unwrap();
+    let qw_profile = normalized
+        .profiles
+        .iter()
+        .find(|item| item.id == qw_audio_id)
         .unwrap();
-    assert_eq!(err.code, "unsupported");
+    assert_eq!(
+        qw_profile.submit_url,
+        "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation"
+    );
+    let (qw_audio_settings, _) =
+        prefs::resolve_audio_settings(&p, Some(&qw_audio_id), None).unwrap();
+    assert_eq!(qw_audio_settings.platform_type, "qianwen");
+    assert_eq!(qw_audio_settings.model, "qwen-audio-3.1-tts-flash");
+    assert_eq!(qw_audio_settings.authorization, "sk-ws-qw");
+    assert_eq!(
+        qw_audio_settings.submit_url,
+        "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation"
+    );
 
     // Video lookup rejects selecting an audio route.
     assert!(prefs::resolve_generation_settings(&p, Some(&legacy_audio_id), None).is_err());

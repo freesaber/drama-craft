@@ -971,6 +971,28 @@ impl Configuration {
                         &profile.query_url.replace("{task_id}", "task-id"),
                         "查询任务地址",
                     )?;
+                } else if profile.platform_type == "qianwen" {
+                    if profile.model.is_empty() {
+                        return Err(AppError::new(
+                            "config",
+                            "请填写千问音频模型名称（如 qwen-audio-3.1-tts-flash）",
+                        ));
+                    }
+                    if profile.model.chars().any(char::is_whitespace) {
+                        return Err(AppError::new("config", "模型名称不能包含空白字符"));
+                    }
+                    if profile.submit_url.is_empty() {
+                        profile.submit_url = format!(
+                            "{provider_base_url}/services/aigc/multimodal-generation/generation"
+                        );
+                    }
+                    validate_http_url(&profile.submit_url, "提交任务地址")?;
+                    if !profile.query_url.is_empty() {
+                        validate_http_url(
+                            &profile.query_url.replace("{task_id}", "task-id"),
+                            "查询任务地址",
+                        )?;
+                    }
                 } else {
                     if profile.model.is_empty() {
                         return Err(AppError::new("config", "请填写音频模型名称"));
